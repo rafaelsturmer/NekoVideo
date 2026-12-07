@@ -614,4 +614,5 @@
     <string name="organize_folders_description">Check the folders you want to see here.</string>
     <string name="organize_folders_empty">No subfolders available.</string>
     <string name="organize_folders_apply">Apply</string>
+    <string name="home_recently_added">Recently added</string>
 </resources>

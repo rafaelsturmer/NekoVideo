@@ -45,6 +45,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -79,6 +80,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.nkls.nekovideo.components.helpers.ContinueWatchingEntry
 import com.nkls.nekovideo.components.helpers.ContinueWatchingStore
+import com.nkls.nekovideo.components.helpers.RecentVideoEntry
+import com.nkls.nekovideo.components.helpers.RecentVideosLoader
 import com.nkls.nekovideo.components.helpers.FolderVisibilityPolicy
 import com.nkls.nekovideo.components.helpers.HiddenItemsStore
 import com.nkls.nekovideo.components.helpers.hides
@@ -1355,6 +1358,7 @@ fun FolderScreen(
     folderPath: String,
     onFolderClick: (String, SortType, Boolean) -> Unit,
     onContinueWatchingClick: (ContinueWatchingEntry) -> Unit = {},
+    onRecentVideoClick: (RecentVideoEntry) -> Unit = {},
     selectedItems: MutableList<String>,
     onSelectionChange: (List<String>) -> Unit,
     onVisibleItemsChange: (List<String>) -> Unit = {},
@@ -1388,6 +1392,15 @@ fun FolderScreen(
     val coroutineScope = rememberCoroutineScope()
     val continueWatchingEntry by ContinueWatchingStore.entry.collectAsStateWithLifecycle()
     val hasActivePlayback by ContinueWatchingStore.hasActivePlayback.collectAsStateWithLifecycle()
+    var recentVideos by remember { mutableStateOf<List<RecentVideoEntry>>(emptyList()) }
+
+    LaunchedEffect(isRootLevel, hasPermission, showPrivateFolders, deletedVideoPath, renameTrigger) {
+        recentVideos = if (isRootLevel && hasPermission) {
+            RecentVideosLoader.load(context, showPrivateFolders = showPrivateFolders)
+        } else {
+            emptyList()
+        }
+    }
     val pinnedFolders by PinnedFoldersStore.entries.collectAsStateWithLifecycle()
     val visibility by remember(context) { HiddenItemsStore.observe(context) }.collectAsStateWithLifecycle()
     val hiddenPaths = visibility.hiddenPaths
@@ -1856,7 +1869,8 @@ fun FolderScreen(
 
                         val hasOverlayContent =
                             (showPrivateFolderHint && hintAlpha > 0f) ||
-                            (isRootLevel && !hasVisiblePlaybackSession && visibleContinueWatchingEntry != null)
+                            (isRootLevel && !hasVisiblePlaybackSession && visibleContinueWatchingEntry != null) ||
+                            (isRootLevel && recentVideos.isNotEmpty())
 
                         val shouldShowEmptyState = !isPathLoading && pathItems.isEmpty() && !hasOverlayContent
 
@@ -1984,6 +1998,15 @@ fun FolderScreen(
                                                         onClick = { onContinueWatchingClick(entry) }
                                                     )
                                                 }
+                                            }
+                                        }
+
+                                        if (isRootLevel && recentVideos.isNotEmpty()) {
+                                            item(key = "recent_videos") {
+                                                RecentVideosSection(
+                                                    videos = recentVideos,
+                                                    onVideoClick = onRecentVideoClick
+                                                )
                                             }
                                         }
 
@@ -2212,6 +2235,124 @@ private fun ContinueWatchingCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun RecentVideosSection(
+    videos: List<RecentVideoEntry>,
+    onVideoClick: (RecentVideoEntry) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.home_recently_added),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 2.dp)
+        ) {
+            items(videos, key = { it.videoPath }) { entry ->
+                RecentVideoCard(
+                    entry = entry,
+                    onClick = { onVideoClick(entry) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentVideoCard(
+    entry: RecentVideoEntry,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    var thumbnail by remember(entry.videoPath) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(entry.videoPath) {
+        thumbnail = withContext(Dispatchers.IO) {
+            OptimizedThumbnailManager.getCachedThumbnail(entry.videoPath)
+                ?: OptimizedThumbnailManager.loadThumbnailFromDiskSync(context, entry.videoPath)
+                ?: OptimizedThumbnailManager.getOrGenerateThumbnailSync(context, entry.videoPath)
+        }
+    }
+
+    Card(
+        modifier = Modifier.width(156.dp),
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(modifier = Modifier.padding(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(88.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center
+            ) {
+                if (thumbnail != null) {
+                    Image(
+                        bitmap = thumbnail!!.asImageBitmap(),
+                        contentDescription = entry.title,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.PlayCircleOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                if (entry.durationMs > 0L) {
+                    Text(
+                        text = formatVideoTime(entry.durationMs),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                            .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = entry.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Text(
+                text = File(entry.folderPath).name.ifBlank { entry.folderPath },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

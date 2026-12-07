@@ -19,7 +19,7 @@ object VideoProgressStore {
     private const val KEY_DURATION_PREFIX = "duration_"
     private const val KEY_TITLE_PREFIX = "title_"
 
-    private const val COMPLETION_THRESHOLD = 0.95
+    private const val COMPLETION_THRESHOLD = 0.99
 
     private val _changeVersion = MutableStateFlow(0)
     val changeVersion: StateFlow<Int> = _changeVersion.asStateFlow()

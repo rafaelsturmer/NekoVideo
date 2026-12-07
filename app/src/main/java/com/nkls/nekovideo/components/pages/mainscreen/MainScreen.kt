@@ -1719,6 +1719,12 @@ fun MainScreen(
                                 resumePositionMs = entry.positionMs
                             )
                         },
+                        onRecentVideoClick = { entry ->
+                            openVideoFromFolder(
+                                targetFolderPath = entry.folderPath,
+                                itemPath = entry.videoPath
+                            )
+                        },
                         onFolderClick = { itemPath, currentSortType, isFolder ->
                             if (isFolder) {
                                 if (FolderLockManager.isLocked(itemPath)) {

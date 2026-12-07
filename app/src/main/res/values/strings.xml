@@ -614,4 +614,5 @@
     <string name="organize_folders_description">Marque as pastas que devem aparecer aqui.</string>
     <string name="organize_folders_empty">Nenhuma subpasta disponível.</string>
     <string name="organize_folders_apply">Aplicar</string>
+    <string name="home_recently_added">Adicionados recentemente</string>
 </resources>

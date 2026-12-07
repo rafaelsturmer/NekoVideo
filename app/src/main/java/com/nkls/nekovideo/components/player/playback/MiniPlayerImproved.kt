@@ -32,7 +32,7 @@ import com.nkls.nekovideo.components.OptimizedThumbnailManager
 import com.nkls.nekovideo.components.helpers.DLNACastManager
 import com.nkls.nekovideo.components.helpers.PlaylistManager
 import com.nkls.nekovideo.components.helpers.PlaylistNavigator
-import com.nkls.nekovideo.components.helpers.formatVideoTime
+import com.nkls.nekovideo.components.helpers.formatPlayerTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -381,7 +381,7 @@ fun MiniPlayerImproved(
 
                         Text(
                             text = if (effectiveDuration > 0)
-                                "${formatVideoTime(effectivePosition)} / ${formatVideoTime(effectiveDuration)}"
+                                "${formatPlayerTime(effectivePosition)} / ${formatPlayerTime(effectiveDuration)}"
                             else if (isCasting) stringResource(R.string.player_casting) else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isCasting) Color(0xFF4CAF50).copy(alpha = 0.8f)

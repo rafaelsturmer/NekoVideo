@@ -48,7 +48,7 @@ object ContinueWatchingStore {
     private const val KEY_EXTERNAL_SUBTITLE_NAME = "external_subtitle_name"
     private const val KEY_SUBTITLES_DISABLED = "subtitles_disabled"
 
-    private const val COMPLETION_THRESHOLD = 0.95
+    private const val COMPLETION_THRESHOLD = 0.99
 
     private val _entry = MutableStateFlow<ContinueWatchingEntry?>(null)
     val entry: StateFlow<ContinueWatchingEntry?> = _entry.asStateFlow()
