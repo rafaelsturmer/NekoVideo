@@ -112,8 +112,9 @@ internal fun VideoTagsPreview(
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus = */ false)
+            .setHandleAudioBecomingNoisy(!isMuted)
             .build().apply {
-                setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus = */ false)
                 volume = if (isMuted) 0f else 1f
                 repeatMode = ExoPlayer.REPEAT_MODE_OFF
                 playWhenReady = false
@@ -132,6 +133,12 @@ internal fun VideoTagsPreview(
 
             override fun onPlaybackStateChanged(state: Int) {
                 playbackState = state
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                    isPausedByUser = true
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -236,6 +243,7 @@ internal fun VideoTagsPreview(
                     onToggleMute = {
                         isMuted = !isMuted
                         player.volume = if (isMuted) 0f else 1f
+                        player.setHandleAudioBecomingNoisy(!isMuted)
                         previewPreferences.edit().putBoolean(PREVIEW_MUTED_KEY, isMuted).apply()
                     }
                 )

@@ -232,8 +232,9 @@ class MediaPlaybackService : MediaSessionService() {
 
         return ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
             .build().apply {
-                setAudioAttributes(audioAttributes, true)
                 addListener(playerListener)
             }
     }

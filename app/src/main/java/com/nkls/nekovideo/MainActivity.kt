@@ -101,6 +101,7 @@ class MainActivity : AppCompatActivity() {
     private var _isInPiPMode = mutableStateOf(false)
     val isInPiPMode: Boolean get() = _isInPiPMode.value
     val isInPiPModeState get() = _isInPiPMode  // ✅ Expor State para Compose observar
+    private var isEnteringPiP = false
     private var isPlayerOverlayVisible = false
 
     fun setPlayerOverlayVisible(visible: Boolean) {
@@ -111,12 +112,16 @@ class MainActivity : AppCompatActivity() {
     fun enterPiPMode() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
+                isEnteringPiP = true
                 val params = PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(16, 9))
                     .build()
 
-                enterPictureInPictureMode(params)
+                if (!enterPictureInPictureMode(params)) {
+                    isEnteringPiP = false
+                }
             } catch (e: Exception) {
+                isEnteringPiP = false
                 Log.e("MainActivity", "Erro ao entrar em PiP: ${e.message}")
             }
         }
@@ -136,7 +141,11 @@ class MainActivity : AppCompatActivity() {
         newConfig: android.content.res.Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isEnteringPiP = false
         _isInPiPMode.value = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            keepScreenOn(true)
+        }
 
         Log.d("MainActivity", "PiP mode: $isInPictureInPictureMode")
     }
@@ -306,14 +315,26 @@ class MainActivity : AppCompatActivity() {
         super.onUserLeaveHint()
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (isInPictureInPictureMode || _isInPiPMode.value) {
+            keepScreenOn(true)
+        }
+    }
+
     override fun onPause() {
         super.onPause()
-        keepScreenOn(false)
+        val inPiP = isInPictureInPictureMode || _isInPiPMode.value || isEnteringPiP
+        if (!inPiP) {
+            keepScreenOn(false)
+        }
         OptimizedThumbnailManager.cancelLoading("")
     }
 
     override fun onStop() {
         super.onStop()
+        isEnteringPiP = false
+        keepScreenOn(false)
         pausePlaybackForBackgroundIfNeeded()
     }
 
@@ -351,6 +372,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isEnteringPiP = false
         FolderVideoScanner.startStartupScan(this)
         Log.d("BackDebug", "📱 onResume - App em primeiro plano")
     }

@@ -1650,11 +1650,13 @@ fun VideoPlayerOverlay(
         }
     }
 
-    DisposableEffect(isVisible, isPlaying) {
+    DisposableEffect(isVisible, isPlaying, isInPiPMode) {
         val window = activity?.window
+        val shouldKeepScreenOn = isVisible && (isPlaying || isInPiPMode)
 
+        playerView.keepScreenOn = shouldKeepScreenOn
         if (window != null) {
-            if (isVisible && isPlaying) {
+            if (shouldKeepScreenOn) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } else {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1662,18 +1664,22 @@ fun VideoPlayerOverlay(
         }
 
         onDispose {
+            playerView.keepScreenOn = false
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
     // Reaplicar flags quando o app volta do background
-    DisposableEffect(lifecycleOwner, isVisible, isPlaying) {
+    DisposableEffect(lifecycleOwner, isVisible, isPlaying, isInPiPMode) {
         Log.d("BackDebug", "🎬 VideoPlayerOverlay - DisposableEffect montado, isVisible: $isVisible")
 
         val observer = LifecycleEventObserver { _, event ->
             Log.d("BackDebug", "🎬 VideoPlayerOverlay - Lifecycle event: $event, isVisible: $isVisible")
 
-            if (event == Lifecycle.Event.ON_RESUME && isVisible) {
+            if (event == Lifecycle.Event.ON_START && isVisible && isInPiPMode) {
+                playerView.keepScreenOn = true
+                activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else if (event == Lifecycle.Event.ON_RESUME && isVisible) {
                 Log.d("BackDebug", "🎬 VideoPlayerOverlay - ON_RESUME com overlay visível, reaplicando flags")
                 val window = activity?.window ?: return@LifecycleEventObserver
                 val insetsController = WindowCompat.getInsetsController(window, window.decorView)
@@ -1685,7 +1691,9 @@ fun VideoPlayerOverlay(
                     systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 }
 
-                if (isPlaying) {
+                val shouldKeepScreenOn = isPlaying || isInPiPMode
+                playerView.keepScreenOn = shouldKeepScreenOn
+                if (shouldKeepScreenOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
