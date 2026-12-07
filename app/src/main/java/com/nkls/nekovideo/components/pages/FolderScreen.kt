@@ -900,7 +900,7 @@ private fun buildPinnedFolderItem(
 }
 
 
-private fun applySorting(items: List<MediaItem>, sortType: SortType): List<MediaItem> {
+internal fun applySorting(items: List<MediaItem>, sortType: SortType): List<MediaItem> {
     val (folders, videos) = items.partition { it.isFolder }
     fun sortGroup(group: List<MediaItem>): List<MediaItem> = when (sortType) {
         SortType.NAME_ASC -> group.sortedByName { it.displayName }
@@ -927,11 +927,6 @@ fun SortRow(
     showUntaggedOnly: Boolean = false,
     onUntaggedOnlyChange: (Boolean) -> Unit = {}
 ) {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE) }
-
-    var showTutorial by remember { mutableStateOf(!prefs.getBoolean("pull_to_refresh_tutorial_shown", false)) }
-    var tutorialAlpha by remember { mutableStateOf(0f) }
     var showDropdown by remember { mutableStateOf(false) }
     var pullOffsetTarget by remember { mutableStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
@@ -965,15 +960,6 @@ fun SortRow(
         }
     }
 
-    LaunchedEffect(showTutorial) {
-        if (showTutorial && tutorialAlpha == 0f) {
-            for (i in 0..10) {
-                tutorialAlpha = i / 10f
-                delay(30)
-            }
-        }
-    }
-
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
@@ -983,19 +969,6 @@ fun SortRow(
                         onDragEnd = {
                             if (isReadyToRefresh) {
                                 onRefresh()
-                                if (showTutorial) {
-                                    kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                                        for (i in 10 downTo 0) {
-                                            tutorialAlpha = i / 10f
-                                            delay(20)
-                                        }
-                                        showTutorial = false
-                                        prefs
-                                            .edit()
-                                            .putBoolean("pull_to_refresh_tutorial_shown", true)
-                                            .apply()
-                                    }
-                                }
                             }
                             isDragging = false
                             pullOffsetTarget = 0f
@@ -1298,57 +1271,7 @@ fun SortRow(
             }
         }
 
-        // Tutorial
-        if (showTutorial && tutorialAlpha > 0f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .offset(y = with(density) { pullOffset.toDp() })
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .alpha(tutorialAlpha)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .border(
-                            width = 3.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        .background(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        .padding(12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SwipeDown,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .size(28.dp)
-                                .offset(y = (tutorialAlpha * 8).dp)
-                        )
 
-                        Spacer(modifier = Modifier.width(12.dp))
-
-                        Text(
-                            text = stringResource(R.string.pull_to_refresh_tutorial),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1448,6 +1371,7 @@ fun FolderScreen(
     val fullScanVersion by FolderVideoScanner.fullScanVersion.collectAsState()
     val rootRefreshVersion by FolderVideoScanner.rootRefreshVersion.collectAsState()
     val isScanning by FolderVideoScanner.isScanning.collectAsState()
+    var thumbnailSize by remember(context) { mutableIntStateOf(OptimizedThumbnailManager.getCurrentThumbnailSize(context)) }
     var showDurations by remember { mutableStateOf(displayPrefs.getBoolean("show_durations", true)) }
     var showFileSizes by remember { mutableStateOf(displayPrefs.getBoolean("show_file_sizes", false)) }
     var showAllFolders by remember(displayPrefs) { mutableStateOf(displayPrefs.getBoolean(SHOW_ALL_FOLDERS_KEY, false)) }
@@ -1460,6 +1384,7 @@ fun FolderScreen(
                     val savedSort = displayPrefs.getString(key, null)
                     sortType = SortType.entries.firstOrNull { it.name == savedSort } ?: SortType.NAME_ASC
                 }
+                ThumbnailQuality.KEY -> thumbnailSize = OptimizedThumbnailManager.getCurrentThumbnailSize(context)
                 "show_durations" -> showDurations = displayPrefs.getBoolean(key, true)
                 "show_file_sizes" -> showFileSizes = displayPrefs.getBoolean(key, false)
                 SHOW_ALL_FOLDERS_KEY -> showAllFolders = displayPrefs.getBoolean(key, false)
@@ -1629,6 +1554,9 @@ fun FolderScreen(
     }
 
     val credentialVersion = LockedPlaybackSession.credentialVersion
+    val folderPreviewAccess = if (showPrivateFolders && LockedPlaybackSession.sessionPassword != null) {
+        FolderPreviewAccess(FilesManager.SecureFoldersVisibility.visibilityVersion, credentialVersion)
+    } else null
     var folderVideoPaths by remember(showUntaggedOnly, showPrivateFolders, nomediaSettings, credentialVersion) {
         mutableStateOf<Map<String, Set<String>>>(emptyMap())
     }
@@ -1850,25 +1778,7 @@ fun FolderScreen(
                             }
                         }
 
-                        val hintPrefs = remember { context.getSharedPreferences("neko_prefs", android.content.Context.MODE_PRIVATE) }
-                        var showPrivateFolderHint by remember {
-                            mutableStateOf(
-                                isRootLevel &&
-                                !hintPrefs.getBoolean("private_folder_hint_shown", false) &&
-                                FolderLockManager.getAllLockedFolders(context).isEmpty()
-                            )
-                        }
-                        var hintAlpha by remember { mutableStateOf(0f) }
-
-                        LaunchedEffect(showPrivateFolderHint) {
-                            if (showPrivateFolderHint) {
-                                delay(600)
-                                for (i in 0..10) { hintAlpha = i / 10f; delay(30) }
-                            }
-                        }
-
                         val hasOverlayContent =
-                            (showPrivateFolderHint && hintAlpha > 0f) ||
                             (isRootLevel && !hasVisiblePlaybackSession && visibleContinueWatchingEntry != null) ||
                             (isRootLevel && recentVideos.isNotEmpty())
 
@@ -1943,58 +1853,12 @@ fun FolderScreen(
                                         contentPadding = PaddingValues(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        if (showPrivateFolderHint && hintAlpha > 0f) {
-                                            item(key = "private_folder_hint") {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .alpha(hintAlpha)
-                                                        .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
-                                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
-                                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                                ) {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Lock,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(20.dp)
-                                                        )
-                                                        Spacer(modifier = Modifier.width(12.dp))
-                                                        Text(
-                                                            text = stringResource(R.string.private_folders_hint),
-                                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        IconButton(
-                                                            onClick = {
-                                                                coroutineScope.launch {
-                                                                    for (i in 10 downTo 0) { hintAlpha = i / 10f; delay(20) }
-                                                                    showPrivateFolderHint = false
-                                                                    hintPrefs.edit().putBoolean("private_folder_hint_shown", true).apply()
-                                                                }
-                                                            },
-                                                            modifier = Modifier.size(24.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Close,
-                                                                contentDescription = null,
-                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-
                                         if (isRootLevel && !hasVisiblePlaybackSession) {
                                             visibleContinueWatchingEntry?.let { entry ->
                                                 item(key = "continue_watching") {
                                                     ContinueWatchingCard(
                                                         entry = entry,
+                                                        thumbnailSize = thumbnailSize,
                                                         onClick = { onContinueWatchingClick(entry) }
                                                     )
                                                 }
@@ -2005,6 +1869,7 @@ fun FolderScreen(
                                             item(key = "recent_videos") {
                                                 RecentVideosSection(
                                                     videos = recentVideos,
+                                                    thumbnailSize = thumbnailSize,
                                                     onVideoClick = onRecentVideoClick
                                                 )
                                             }
@@ -2022,6 +1887,23 @@ fun FolderScreen(
                                                 showUntaggedOnly = showUntaggedOnly,
                                                 untaggedFolderCounts = untaggedFolderCounts,
                                                 showThumbnails = true,
+                                                thumbnailSize = thumbnailSize,
+                                                folderPreview = { item ->
+                                                    if (item.isStorageRoot) {
+                                                        emptyList()
+                                                    } else {
+                                                        val revision = remember(item.path, localVersion) {
+                                                            LocalFolderUpdates.revision(item.path)
+                                                        }
+                                                        val untaggedPaths = if (showUntaggedOnly) {
+                                                            folderVideoPaths[item.path].orEmpty()
+                                                                .filterTo(HashSet()) { tagCountCache.counts[it] == 0 }
+                                                        } else null
+                                                        rememberFolderPreview(context, item.path, scannerCache[item.path],
+                                                            sortType, thumbnailSize, revision, visibility, nomediaSettings,
+                                                            folderPreviewAccess, untaggedPaths)
+                                                    }
+                                                },
                                                 showDurations = showDurations,
                                                 showFileSizes = showFileSizes,
                                                 isSecureMode = isSecureMode,
@@ -2058,6 +1940,8 @@ private fun MediaRow(
     items: List<MediaItem>,
     sortType: SortType,
     gridColumns: Int,
+    thumbnailSize: Int,
+    folderPreview: @Composable (MediaItem) -> List<Bitmap>,
     renameTrigger: Int,
     isPlayerOverlayVisible: Boolean,
     selectedItems: MutableList<String>,
@@ -2092,6 +1976,8 @@ private fun MediaRow(
                 showUntaggedOnly = showUntaggedOnly,
                 untaggedFolderCount = untaggedFolderCounts[item.path],
                 showThumbnails = showThumbnails,
+                thumbnailSize = thumbnailSize,
+                folderPreview = if (item.isFolder) folderPreview(item) else emptyList(),
                 showDurations = showDurations,
                 showFileSizes = showFileSizes,
                 gridColumns = gridColumns,
@@ -2131,14 +2017,15 @@ private fun MediaRow(
 @Composable
 private fun ContinueWatchingCard(
     entry: ContinueWatchingEntry,
+    thumbnailSize: Int,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    var thumbnail by remember(entry.videoPath) { mutableStateOf<Bitmap?>(null) }
+    var thumbnail by remember(entry.videoPath, thumbnailSize) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(entry.videoPath) {
+    LaunchedEffect(entry.videoPath, thumbnailSize) {
         thumbnail = withContext(Dispatchers.IO) {
-            OptimizedThumbnailManager.getCachedThumbnail(entry.videoPath)
+            OptimizedThumbnailManager.getCachedThumbnail(context, entry.videoPath)
                 ?: OptimizedThumbnailManager.loadThumbnailFromDiskSync(context, entry.videoPath)
                 ?: OptimizedThumbnailManager.getOrGenerateThumbnailSync(context, entry.videoPath)
         }
@@ -2242,6 +2129,7 @@ private fun ContinueWatchingCard(
 @Composable
 private fun RecentVideosSection(
     videos: List<RecentVideoEntry>,
+    thumbnailSize: Int,
     onVideoClick: (RecentVideoEntry) -> Unit
 ) {
     Column(
@@ -2265,6 +2153,7 @@ private fun RecentVideosSection(
             items(videos, key = { it.videoPath }) { entry ->
                 RecentVideoCard(
                     entry = entry,
+                    thumbnailSize = thumbnailSize,
                     onClick = { onVideoClick(entry) }
                 )
             }
@@ -2275,14 +2164,15 @@ private fun RecentVideosSection(
 @Composable
 private fun RecentVideoCard(
     entry: RecentVideoEntry,
+    thumbnailSize: Int,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    var thumbnail by remember(entry.videoPath) { mutableStateOf<Bitmap?>(null) }
+    var thumbnail by remember(entry.videoPath, thumbnailSize) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(entry.videoPath) {
+    LaunchedEffect(entry.videoPath, thumbnailSize) {
         thumbnail = withContext(Dispatchers.IO) {
-            OptimizedThumbnailManager.getCachedThumbnail(entry.videoPath)
+            OptimizedThumbnailManager.getCachedThumbnail(context, entry.videoPath)
                 ?: OptimizedThumbnailManager.loadThumbnailFromDiskSync(context, entry.videoPath)
                 ?: OptimizedThumbnailManager.getOrGenerateThumbnailSync(context, entry.videoPath)
         }
@@ -2373,6 +2263,8 @@ private fun MediaCard(
     showThumbnails: Boolean,
     showDurations: Boolean,
     showFileSizes: Boolean,
+    thumbnailSize: Int,
+    folderPreview: List<Bitmap>,
     gridColumns: Int,
     isSecureMode: Boolean,
     progressEntry: VideoProgressEntry?,
@@ -2384,7 +2276,7 @@ private fun MediaCard(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    var thumbnail by remember(item.path) { mutableStateOf<Bitmap?>(null) }
+    var thumbnail by remember(item.path, thumbnailSize) { mutableStateOf<Bitmap?>(null) }
     var duration by remember(item.path, item.durationHint) { mutableStateOf(item.durationHint) }
     var fileSize by remember(item.path) { mutableStateOf<String?>(null) }
     var isLoading by remember(item.path) { mutableStateOf(false) }
@@ -2440,7 +2332,7 @@ private fun MediaCard(
         }
     }
 
-    LaunchedEffect(item.path, showThumbnails, showDurations, showFileSizes, retryCount) {
+    LaunchedEffect(item.path, showThumbnails, showDurations, showFileSizes, thumbnailSize, retryCount) {
         if (!item.isFolder && (showThumbnails || showDurations || showFileSizes) && !hasError) {
             job?.cancel()
             isLoading = true
@@ -2452,7 +2344,7 @@ private fun MediaCard(
                     // Check for saved thumbnail from locked folder
                     if (showThumbnails) {
                         // 1. Verifica RAM antes de ir ao disco
-                        val cachedThumb = OptimizedThumbnailManager.getCachedThumbnail(item.path)
+                        val cachedThumb = OptimizedThumbnailManager.getCachedThumbnail(context, item.path)
                         if (cachedThumb != null) {
                             withContext(Dispatchers.Main) { thumbnail = cachedThumb }
                             // Só retorna cedo se não precisar de duração/tamanho
@@ -2467,8 +2359,6 @@ private fun MediaCard(
                                     ?: OptimizedThumbnailManager.generateThumbnailSync(context, item.path)
                             } else null
                             if (lockedThumb != null) {
-                                val cacheKey = item.path.hashCode().toString()
-                                OptimizedThumbnailManager.thumbnailCache.put(cacheKey, lockedThumb)
                                 withContext(Dispatchers.Main) { thumbnail = lockedThumb }
                                 if (!showDurations && !showFileSizes) {
                                     withContext(Dispatchers.Main) { isLoading = false }
@@ -2558,7 +2448,7 @@ private fun MediaCard(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (item.isFolder) {
-                FolderContent(item, showUntaggedOnly, untaggedFolderCount)
+                FolderContent(item, showUntaggedOnly, untaggedFolderCount, preview = folderPreview)
             } else {
                 VideoContent(
                     item = item,
@@ -2615,7 +2505,8 @@ private fun FolderContent(
     item: MediaItem,
     showUntaggedOnly: Boolean,
     untaggedCount: UntaggedFolderCount?,
-    contentAlpha: Float = 1f
+    contentAlpha: Float = 1f,
+    preview: List<Bitmap> = emptyList()
 ) {
     val isSecure = item.name.startsWith(".") || item.isInsidePrivateFolder
     val isLocked = FolderLockManager.isLocked(item.path)
@@ -2630,7 +2521,14 @@ private fun FolderContent(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
+        if (preview.isNotEmpty()) {
+            FolderPreviewGrid(
+                thumbnails = preview,
+                isPinned = item.isPinned,
+                isLocked = isLocked,
+                modifier = Modifier.weight(1f).padding(5.dp).alpha(contentAlpha)
+            )
+        } else Box(
             modifier = Modifier.size(40.dp).weight(1f).alpha(contentAlpha),
             contentAlignment = Alignment.Center
         ) {
@@ -2692,9 +2590,13 @@ private fun FolderContent(
             text = folderDisplayName,
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            overflow = TextOverflow.Clip,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp).alpha(contentAlpha)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+                .basicMarquee(iterations = Int.MAX_VALUE)
+                .alpha(contentAlpha)
         )
 
         if (item.showPinnedPathHint && pinnedSubtitle != null) {
