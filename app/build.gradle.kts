@@ -17,8 +17,8 @@ android {
         applicationId = "com.nkls.nekovideo"
         minSdk = 30
         targetSdk = 36
-        versionCode = 48
-        versionName = "1.12.0"
+        versionCode = 49
+        versionName = "1.12.0-st.1"
         buildConfigField("boolean", "PORTABLE_PRIVATE_WRITES", "true")
         buildConfigField("String", "UPDATE_GITHUB_REPO", "\"rafaelsturmer/NekoVideo\"")
         manifestPlaceholders["tagSyncHostEnabled"] = "true"

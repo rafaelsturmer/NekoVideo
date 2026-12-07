@@ -209,7 +209,7 @@ Project info:
 
 - `minSdk = 30`
 - `targetSdk = 36`
-- Current app version in the project: `1.12.0` (`versionCode = 48`)
+- Current app version in the project: `1.12.0-st.1` (`versionCode = 49`)
 
 ## License
 
