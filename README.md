@@ -1,4 +1,4 @@
-# NekoVideo
+# NekoVideo (Fork: NekoVideo St)
 
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0+-blueviolet?logo=kotlin)](https://kotlinlang.org/)
 [![Android](https://img.shields.io/badge/Android-11%2B-green?logo=android)](https://developer.android.com)
@@ -6,9 +6,24 @@
 [![Media3](https://img.shields.io/badge/Media3%2FExoPlayer-latest-orange?logo=android)](https://developer.android.com/guide/topics/media/media3)
 [![License](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
+## Mudanças deste Fork (NekoVideo St)
+
+Este repositório é um fork de [FellipitoPV/NekoVideo](https://github.com/FellipitoPV/NekoVideo). Abaixo estão as mudanças implementadas em relação ao aplicativo original:
+
+- **Chromecast open-source (Cast v2):** descoberta via mDNS (`_googlecast._tcp.`) e sessão/controle de mídia via TLS na porta `8009` sem Google Play Services, com rótulo `Chromecast` / `DLNA` no seletor de dispositivos e preservação do progresso de "Continuar assistindo" quando receptores DLNA ignoram ou atrasam o `Seek` inicial.
+- **Seção "Adicionados recentemente":** mostra os vídeos adicionados recentemente na tela inicial.
+- **Formato de tempo `HH:MM:SS`:** exibe horas no contador de tempo do player e do mini player para vídeos com 1 hora ou mais.
+- **Limiar de conclusão em 99%:** mantém vídeos no "Continuar assistindo" até atingirem `99%` de reprodução (original: ~`95%`).
+- **Tela sempre ativa durante Picture-in-Picture (PiP):** impede que a tela desligue enquanto o modo PiP estiver ativo.
+- **Pausa automática ao desconectar fones:** pausa o vídeo automaticamente ao desconectar dispositivos Bluetooth, fones P2 com fio ou fones USB-C.
+- **Atualização automática via GitHub Releases:** verifica novos releases de `rafaelsturmer/NekoVideo` ao abrir o app (com verificação manual em **Configurações > Sobre**), baixa o APK automaticamente e inicia a atualização.
+- **Assinatura e identidade próprias via `keystore.properties`:** permite configurar assinatura release local, sufixo de pacote `.st` e nome **NekoVideo St**, possibilitando instalação lado a lado com o NekoVideo original.
+
+---
+
 NekoVideo is an open-source local video player for Android built with Kotlin and Jetpack Compose.
 
-The app focuses on local playback, folder-based organization, private folders, tag-based organization, and DLNA casting without depending on proprietary cast SDKs.
+The app focuses on local playback, folder-based organization, private folders, tag-based organization, and DLNA/Chromecast casting without depending on proprietary cast SDKs.
 
 ## Highlights
 
@@ -174,7 +189,7 @@ The app currently includes support for:
 
 NekoVideo does not include analytics, ads, or third-party tracking.
 
-The app uses the network to play direct video links you open and to discover and control DLNA devices on your local network.
+The app uses the network to play direct video links you open, to discover and control DLNA/Chromecast devices on your local network, and (in this fork) to check `github.com/rafaelsturmer/NekoVideo` releases for app updates.
 
 Most media processing is done on-device, including thumbnail generation, tag storage, remux operations, and private-folder handling.
 
