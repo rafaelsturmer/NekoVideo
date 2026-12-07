@@ -6,6 +6,8 @@ import android.net.wifi.WifiManager
 import android.os.SystemClock
 import android.util.Log
 import com.nkls.nekovideo.MediaPlaybackService
+import com.nkls.nekovideo.components.helpers.casting.ChromecastDiscovery
+import com.nkls.nekovideo.components.helpers.casting.ChromecastSession
 import com.nkls.nekovideo.components.player.PlaybackModeSettings
 import com.nkls.nekovideo.components.player.RepeatMode
 import kotlinx.coroutines.*
@@ -43,15 +45,24 @@ class DLNACastManager(private val context: Context) {
             }
     }
 
+    enum class CastProtocol {
+        DLNA,
+        CHROMECAST
+    }
+
     data class DLNADevice(
         val name: String,
         val controlUrl: String,
         val baseUrl: String,
-        val localAddress: String? = null
+        val localAddress: String? = null,
+        val protocol: CastProtocol = CastProtocol.DLNA
     )
 
     private var videoServer: LocalVideoServer? = null
     @Volatile private var connectedDevice: DLNADevice? = null
+    @Volatile private var chromecastSession: ChromecastSession? = null
+    private var chromecastConnectJob: Job? = null
+    private var lastChromecastPersistedPositionMs = -1L
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val seekMutex = Mutex()
     private var pollingJob: Job? = null
@@ -91,6 +102,7 @@ class DLNACastManager(private val context: Context) {
 
     private var stoppedByUser = false
     @Volatile private var isLoadingTrack = false
+    @Volatile private var pendingInitialResumeTargetMs = 0L
     private var lastProgressPersistAtMs = 0L
 
     private var connectionListener: ((Boolean) -> Unit)? = null
@@ -103,7 +115,7 @@ class DLNACastManager(private val context: Context) {
 
     fun discoverDevices() {
         scope.launch {
-            val discoveredByBaseUrl = java.util.concurrent.ConcurrentHashMap<String, DLNADevice>()
+            val discoveredByKey = java.util.concurrent.ConcurrentHashMap<String, DLNADevice>()
             val wifiManager = context.applicationContext
                 .getSystemService(Context.WIFI_SERVICE) as WifiManager
             val multicastLock = wifiManager.createMulticastLock("nekovideo_ssdp").apply {
@@ -113,27 +125,40 @@ class DLNACastManager(private val context: Context) {
             try {
                 val targets = activeIpv4Interfaces()
                 coroutineScope {
-                    targets.map { (networkInterface, address) ->
+                    val ssdpJobs = targets.map { (networkInterface, address) ->
                         async {
                             discoverOnInterface(networkInterface, address) { device ->
-                                if (discoveredByBaseUrl.putIfAbsent(device.baseUrl, device) == null) {
-                                    val currentDevices = discoveredByBaseUrl.values.toList()
+                                val key = "${device.protocol}:${device.controlUrl}"
+                                if (discoveredByKey.putIfAbsent(key, device) == null) {
+                                    val currentDevices = discoveredByKey.values.toList()
                                     withContext(Dispatchers.Main.immediate) {
                                         onDevicesFound?.invoke(currentDevices, false)
                                     }
                                 }
                             }
                         }
-                    }.awaitAll()
+                    }
+                    val chromecastJob = async {
+                        ChromecastDiscovery.discover(context) { device ->
+                            val key = "${device.protocol}:${device.controlUrl}"
+                            if (discoveredByKey.putIfAbsent(key, device) == null) {
+                                val currentDevices = discoveredByKey.values.toList()
+                                withContext(Dispatchers.Main.immediate) {
+                                    onDevicesFound?.invoke(currentDevices, false)
+                                }
+                            }
+                        }
+                    }
+                    (ssdpJobs + chromecastJob).awaitAll()
                 }
-                val found = discoveredByBaseUrl.values.toList()
+                val found = discoveredByKey.values.toList()
 
                 withContext(Dispatchers.Main) {
                     onDevicesFound?.invoke(found, true)
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
-                    onDevicesFound?.invoke(discoveredByBaseUrl.values.toList(), true)
+                    onDevicesFound?.invoke(discoveredByKey.values.toList(), true)
                 }
             } finally {
                 multicastLock.release()
@@ -236,14 +261,126 @@ class DLNACastManager(private val context: Context) {
     fun connectToDevice(device: DLNADevice) {
         cancelTrackLoad()
         pollingJob?.cancel()
+        chromecastConnectJob?.cancel()
+        chromecastConnectJob = null
+        chromecastSession?.close()
+        chromecastSession = null
+        lastChromecastPersistedPositionMs = -1L
+
         connectionGeneration += 1L
+        val generation = connectionGeneration
         connectedDevice = device
         isConnected = true
         stoppedByUser = false
         connectionListener?.invoke(true)
         onConnectionStateChanged?.invoke(true)
         context.startService(Intent(context, com.nkls.nekovideo.DLNACastService::class.java))
-        startPolling(device, connectionGeneration)
+
+        if (device.protocol == CastProtocol.CHROMECAST) {
+            connectChromecast(device, generation)
+        } else {
+            startPolling(device, generation)
+        }
+    }
+
+    private fun connectChromecast(device: DLNADevice, generation: Long) {
+        val (host, port) = parseCastHostPort(device.controlUrl) ?: run {
+            disconnectAfterReceiverLoss()
+            return
+        }
+        val session = ChromecastSession(host, port)
+        chromecastSession = session
+
+        session.onMediaStatus = { status ->
+            if (isCurrentConnection(device, generation)) {
+                handleChromecastMediaStatus(device, generation, status)
+            }
+        }
+        session.onConnectionLost = {
+            scope.launch(Dispatchers.Main.immediate) {
+                if (isCurrentConnection(device, generation)) {
+                    disconnectAfterReceiverLoss()
+                }
+            }
+        }
+
+        chromecastConnectJob = scope.launch {
+            if (!session.connect()) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (isCurrentConnection(device, generation)) {
+                        disconnectAfterReceiverLoss()
+                    }
+                }
+                return@launch
+            }
+            session.ensureMediaTransport()
+        }
+
+        pollingJob = scope.launch {
+            chromecastConnectJob?.join()
+            while (isCurrentConnection(device, generation)) {
+                session.requestMediaStatus()
+                delay(RECEIVER_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun handleChromecastMediaStatus(
+        device: DLNADevice,
+        generation: Long,
+        status: ChromecastSession.MediaStatus
+    ) {
+        currentPositionMs = status.positionMs
+        if (status.durationMs > 0L) {
+            durationMs = status.durationMs
+        }
+        isPlaying = status.playerState == "PLAYING"
+        if (pendingInitialResumeTargetMs > 0L && currentPositionMs >= pendingInitialResumeTargetMs) {
+            pendingInitialResumeTargetMs = 0L
+        }
+
+        val now = System.currentTimeMillis()
+        val shouldPersistProgress = !isLoadingTrack && currentTitle.isNotBlank() && durationMs > 0L && (
+            (isPlaying && now - lastProgressPersistAtMs >= PROGRESS_PERSIST_INTERVAL_MS) ||
+                (!isPlaying && currentPositionMs != lastChromecastPersistedPositionMs)
+            )
+        if (shouldPersistProgress) {
+            persistCurrentCastProgress()
+            lastChromecastPersistedPositionMs = currentPositionMs
+            lastProgressPersistAtMs = now
+        }
+
+        if (
+            !isLoadingTrack &&
+            !stoppedByUser &&
+            status.playerState == "IDLE" &&
+            status.idleReason == "FINISHED" &&
+            playlist.isNotEmpty()
+        ) {
+            scope.launch(Dispatchers.Main.immediate) {
+                if (isCurrentConnection(device, generation)) {
+                    when {
+                        playbackMode == RepeatMode.REPEAT_ONE ->
+                            loadAndPlay(playlist[currentIndex], playlistTitles.getOrElse(currentIndex) { currentTitle })
+                        currentIndex < playlist.lastIndex || playbackMode == RepeatMode.REPEAT_ALL -> next()
+                    }
+                }
+            }
+        }
+
+        scope.launch(Dispatchers.Main.immediate) {
+            if (isCurrentConnection(device, generation)) {
+                onStateChanged?.invoke()
+                onServiceStateChanged?.invoke()
+            }
+        }
+    }
+
+    private fun parseCastHostPort(controlUrl: String): Pair<String, Int>? {
+        val raw = controlUrl.removePrefix("cast://")
+        val host = raw.substringBefore(":").takeIf { it.isNotBlank() } ?: return null
+        val port = raw.substringAfter(":", "").toIntOrNull() ?: ChromecastSession.DEFAULT_CAST_PORT
+        return host to port
     }
 
     private fun startPolling(device: DLNADevice, generation: Long) {
@@ -296,6 +433,9 @@ class DLNACastManager(private val context: Context) {
                     if (positionInfo != null) {
                         currentPositionMs = positionInfo.first
                         durationMs = positionInfo.second
+                        if (pendingInitialResumeTargetMs > 0L && currentPositionMs >= pendingInitialResumeTargetMs) {
+                            pendingInitialResumeTargetMs = 0L
+                        }
                     }
 
                     val transportResponse = sendSoapDetailed(
@@ -461,33 +601,47 @@ class DLNACastManager(private val context: Context) {
         currentTitle = videoTitle
         currentVideoPath = videoPath
         lastProgressPersistAtMs = System.currentTimeMillis()
+        pendingInitialResumeTargetMs = if (startPositionMs >= 1_000L) (startPositionMs / 1_000L) * 1_000L else 0L
         stoppedByUser = false
         isLoadingTrack = true
         trackLoadJob = scope.launch(Dispatchers.Main.immediate) {
             try {
-                withContext(Dispatchers.IO) {
-                    val url = videoUrlFor(videoPath)
-                    val playbackStarted = seekMutex.withLock {
+                if (device.protocol == CastProtocol.CHROMECAST) {
+                    withContext(Dispatchers.IO) {
+                        chromecastConnectJob?.join()
+                        val session = chromecastSession ?: return@withContext
+                        val url = videoUrlFor(videoPath)
                         val mime = mimeTypeFor(videoPath)
-                        val metadata = buildDIDLMetadata(videoTitle, url, mime)
-                        val loadResponse = sendSoapDetailed(device.controlUrl, "SetAVTransportURI",
-                            "<CurrentURI>${url.escapeXml()}</CurrentURI><CurrentURIMetaData>$metadata</CurrentURIMetaData>")
-                        if (!loadResponse.successful) return@withLock false
+                        if (session.load(url, mime, videoTitle, startPositionMs)) {
+                            isPlaying = true
+                        }
+                    }
+                    delay(1500)
+                } else {
+                    withContext(Dispatchers.IO) {
+                        val url = videoUrlFor(videoPath)
+                        val playbackStarted = seekMutex.withLock {
+                            val mime = mimeTypeFor(videoPath)
+                            val metadata = buildDIDLMetadata(videoTitle, url, mime)
+                            val loadResponse = sendSoapDetailed(device.controlUrl, "SetAVTransportURI",
+                                "<CurrentURI>${url.escapeXml()}</CurrentURI><CurrentURIMetaData>$metadata</CurrentURIMetaData>")
+                            if (!loadResponse.successful) return@withLock false
 
-                        delay(500)
-                        val playResponse = sendSoapDetailed(device.controlUrl, "Play", "<Speed>1</Speed>")
-                        ensureActive()
-                        playResponse.successful
+                            delay(500)
+                            val playResponse = sendSoapDetailed(device.controlUrl, "Play", "<Speed>1</Speed>")
+                            ensureActive()
+                            playResponse.successful
+                        }
+                        if (playbackStarted) {
+                            isPlaying = true
+                            if (startPositionMs > 0L) seekToStartPosition(device, url, startPositionMs, seekGeneration)
+                        }
                     }
-                    if (playbackStarted) {
-                        isPlaying = true
-                        if (startPositionMs > 0L) seekToStartPosition(device, url, startPositionMs, seekGeneration)
-                    }
+                    // Keep the flag set until the TV has had time to transition to PLAYING.
+                    // Smart TVs briefly report STOPPED during SetAVTransportURI; without this
+                    // guard the polling loop would fire next() and skip the intended video.
+                    delay(1500)
                 }
-                // Keep the flag set until the TV has had time to transition to PLAYING.
-                // Smart TVs briefly report STOPPED during SetAVTransportURI; without this
-                // guard the polling loop would fire next() and skip the intended video.
-                delay(1500)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -519,7 +673,10 @@ class DLNACastManager(private val context: Context) {
                 val confirmed = awaitCastPosition(device, videoUrl, seekGeneration, START_POSITION_CONFIRM_TIMEOUT_MS) {
                     it > targetMs && it <= targetMs + START_POSITION_CONFIRM_TIMEOUT_MS
                 }
-                if (confirmed) return
+                if (confirmed) {
+                    pendingInitialResumeTargetMs = 0L
+                    return
+                }
             } else {
                 delay(START_POSITION_POLL_INTERVAL_MS)
             }
@@ -559,7 +716,11 @@ class DLNACastManager(private val context: Context) {
     fun play() {
         val device = connectedDevice ?: return
         scope.launch {
-            sendSoap(device.controlUrl, "Play", "<Speed>1</Speed>")
+            if (device.protocol == CastProtocol.CHROMECAST) {
+                chromecastSession?.play()
+            } else {
+                sendSoap(device.controlUrl, "Play", "<Speed>1</Speed>")
+            }
             isPlaying = true
         }
     }
@@ -567,7 +728,11 @@ class DLNACastManager(private val context: Context) {
     fun pause() {
         val device = connectedDevice ?: return
         scope.launch {
-            sendSoap(device.controlUrl, "Pause", "")
+            if (device.protocol == CastProtocol.CHROMECAST) {
+                chromecastSession?.pause()
+            } else {
+                sendSoap(device.controlUrl, "Pause", "")
+            }
             isPlaying = false
             persistCurrentCastProgress()
         }
@@ -581,9 +746,22 @@ class DLNACastManager(private val context: Context) {
         val device = connectedDevice ?: return
         val targetTrack = trackLoadJob
         manualSeekGeneration += 1L
+        pendingInitialResumeTargetMs = 0L
         scope.launch {
             seekMutex.withLock {
                 if (targetTrack !== trackLoadJob) return@withLock
+
+                if (device.protocol == CastProtocol.CHROMECAST) {
+                    val session = chromecastSession ?: return@withLock
+                    if (!session.seek(posMs)) return@withLock
+                    currentPositionMs = posMs
+                    if (!wasPlayingBeforeSeek && resumePlaybackIfPaused) {
+                        session.play()
+                        isPlaying = true
+                    }
+                    persistCurrentCastProgress()
+                    return@withLock
+                }
 
                 val shouldResumePlayback = !wasPlayingBeforeSeek && resumePlaybackIfPaused
                 if (shouldResumePlayback) {
@@ -632,6 +810,7 @@ class DLNACastManager(private val context: Context) {
     fun stopPlayback() {
         persistCurrentCastProgress()
         stoppedByUser = true
+        pendingInitialResumeTargetMs = 0L
         cancelTrackLoad()
         playlist = listOf()
         playlistTitles = listOf()
@@ -641,14 +820,29 @@ class DLNACastManager(private val context: Context) {
         isPlaying = false
         currentPositionMs = 0L
         durationMs = 0L
-        connectedDevice?.let { scope.launch { sendSoap(it.controlUrl, "Stop", "") } }
+        connectedDevice?.let { device ->
+            scope.launch {
+                if (device.protocol == CastProtocol.CHROMECAST) {
+                    chromecastSession?.stopMedia()
+                } else {
+                    sendSoap(device.controlUrl, "Stop", "")
+                }
+            }
+        }
         scope.launch(Dispatchers.Main) { onStateChanged?.invoke() }
     }
 
     fun stopCasting() {
         persistCurrentCastProgress()
         stoppedByUser = true
-        connectedDevice?.let { scope.launch { sendSoap(it.controlUrl, "Stop", "") } }
+        val device = connectedDevice
+        val session = chromecastSession
+        chromecastSession = null
+        if (device?.protocol == CastProtocol.CHROMECAST) {
+            session?.stopReceiverAppAndClose()
+        } else if (device != null) {
+            scope.launch { sendSoap(device.controlUrl, "Stop", "") }
+        }
         disconnect()
     }
 
@@ -682,6 +876,7 @@ class DLNACastManager(private val context: Context) {
     }
 
     private fun persistCurrentCastProgress() {
+        if (pendingInitialResumeTargetMs > 0L) return
         val videoPath = currentVideoPath
         val title = currentTitle
         val positionMs = currentPositionMs
@@ -710,6 +905,12 @@ class DLNACastManager(private val context: Context) {
         isConnected = false
         pollingJob?.cancel()
         pollingJob = null
+        chromecastConnectJob?.cancel()
+        chromecastConnectJob = null
+        chromecastSession?.close()
+        chromecastSession = null
+        lastChromecastPersistedPositionMs = -1L
+        pendingInitialResumeTargetMs = 0L
         isPlaying = false
         connectedDevice = null
         playlist = emptyList()
@@ -731,6 +932,10 @@ class DLNACastManager(private val context: Context) {
         isConnected = false
         pollingJob?.cancel()
         pollingJob = null
+        chromecastConnectJob?.cancel()
+        chromecastConnectJob = null
+        chromecastSession?.close()
+        chromecastSession = null
         scope.cancel()
         stopServer()
     }
