@@ -6,18 +6,18 @@
 [![Media3](https://img.shields.io/badge/Media3%2FExoPlayer-latest-orange?logo=android)](https://developer.android.com/guide/topics/media/media3)
 [![License](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-## Mudanças deste Fork (NekoVideo St)
+## Changes in This Fork (NekoVideo St)
 
-Este repositório é um fork de [FellipitoPV/NekoVideo](https://github.com/FellipitoPV/NekoVideo). Abaixo estão as mudanças implementadas em relação ao aplicativo original:
+This repository is a fork of [FellipitoPV/NekoVideo](https://github.com/FellipitoPV/NekoVideo). Below are the changes and additions compared to the original app:
 
-- **Chromecast open-source (Cast v2):** descoberta via mDNS (`_googlecast._tcp.`) e sessão/controle de mídia via TLS na porta `8009` sem Google Play Services, com rótulo `Chromecast` / `DLNA` no seletor de dispositivos e preservação do progresso de "Continuar assistindo" quando receptores DLNA ignoram ou atrasam o `Seek` inicial.
-- **Seção "Adicionados recentemente":** mostra os vídeos adicionados recentemente na tela inicial.
-- **Formato de tempo `HH:MM:SS`:** exibe horas no contador de tempo do player e do mini player para vídeos com 1 hora ou mais.
-- **Limiar de conclusão em 99%:** mantém vídeos no "Continuar assistindo" até atingirem `99%` de reprodução (original: ~`95%`).
-- **Tela sempre ativa durante Picture-in-Picture (PiP):** impede que a tela desligue enquanto o modo PiP estiver ativo.
-- **Pausa automática ao desconectar fones:** pausa o vídeo automaticamente ao desconectar dispositivos Bluetooth, fones P2 com fio ou fones USB-C.
-- **Atualização automática via GitHub Releases:** verifica novos releases de `rafaelsturmer/NekoVideo` ao abrir o app (com verificação manual em **Configurações > Sobre**), baixa o APK automaticamente e inicia a atualização.
-- **Assinatura e identidade próprias via `keystore.properties`:** permite configurar assinatura release local, sufixo de pacote `.st` e nome **NekoVideo St**, possibilitando instalação lado a lado com o NekoVideo original.
+- **Open-source Chromecast support (Cast v2):** local network discovery via mDNS (`_googlecast._tcp.`) and media session/playback control over TLS on port `8009` without Google Play Services, showing `Chromecast` / `DLNA` protocol labels in the device picker and preserving Continue Watching progress when DLNA receivers ignore or delay the initial `Seek`.
+- **"Recently added" section:** displays recently added videos directly on the home screen.
+- **`HH:MM:SS` time format:** shows hours in the player controls and mini player timestamps for videos that are 1 hour or longer.
+- **99% completion threshold:** keeps videos in Continue Watching until they reach `99%` completion (upstream: ~`95%`).
+- **Keep screen on during Picture-in-Picture (PiP):** prevents the device screen from turning off while a PiP window is active.
+- **Auto-pause on headphone disconnect:** automatically pauses playback when disconnecting Bluetooth audio devices, wired 3.5mm headphones, or USB-C headphones.
+- **Automatic updates via GitHub Releases:** checks `rafaelsturmer/NekoVideo` releases on app launch (plus a manual check under **Settings > About**), downloads the new APK automatically, and launches installation.
+- **Custom signing and app identity via `keystore.properties`:** supports local release signing, `.st` package ID suffix, and the **NekoVideo St** app name so it can be installed side by side with the original app.
 
 ---
 
