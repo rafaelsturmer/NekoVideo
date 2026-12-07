@@ -615,4 +615,19 @@
     <string name="organize_folders_empty">No subfolders available.</string>
     <string name="organize_folders_apply">Apply</string>
     <string name="home_recently_added">Recently added</string>
+    <string name="about_check_updates">Check for updates</string>
+    <string name="about_check_updates_desc">Check if a newer release is available on GitHub</string>
+    <string name="about_checking_updates">Checking for updates...</string>
+    <string name="update_downloading_title">Downloading update v%1$s</string>
+    <string name="update_installing_title">Installing update v%1$s...</string>
+    <string name="update_ready_title">Update v%1$s ready</string>
+    <string name="update_ready_message">The new version has been downloaded and is ready to install.</string>
+    <string name="update_install_now">Update</string>
+    <string name="update_later">Later</string>
+    <string name="update_permission_title">Permission required to update</string>
+    <string name="update_permission_message">Version v%1$s was downloaded. Allow the app to install unknown apps to continue updating automatically.</string>
+    <string name="update_open_settings">Allow</string>
+    <string name="update_up_to_date">You are already on the latest version.</string>
+    <string name="update_error_generic">Could not check or download the update.</string>
+    <string name="update_error_package_mismatch">The release APK does not match this app package.</string>
 </resources>

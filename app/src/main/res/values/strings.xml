@@ -615,4 +615,19 @@
     <string name="organize_folders_empty">Nenhuma subpasta disponível.</string>
     <string name="organize_folders_apply">Aplicar</string>
     <string name="home_recently_added">Adicionados recentemente</string>
+    <string name="about_check_updates">Verificar atualizações</string>
+    <string name="about_check_updates_desc">Verifica se há uma nova versão disponível no GitHub</string>
+    <string name="about_checking_updates">Verificando atualizações...</string>
+    <string name="update_downloading_title">Baixando atualização v%1$s</string>
+    <string name="update_installing_title">Instalando atualização v%1$s...</string>
+    <string name="update_ready_title">Atualização v%1$s pronta</string>
+    <string name="update_ready_message">A nova versão foi baixada e está pronta para ser instalada.</string>
+    <string name="update_install_now">Atualizar</string>
+    <string name="update_later">Depois</string>
+    <string name="update_permission_title">Permissão para atualizar</string>
+    <string name="update_permission_message">A versão v%1$s foi baixada. Permita que o aplicativo instale atualizações para continuar automaticamente.</string>
+    <string name="update_open_settings">Permitir</string>
+    <string name="update_up_to_date">Você já está na versão mais recente.</string>
+    <string name="update_error_generic">Não foi possível verificar ou baixar a atualização.</string>
+    <string name="update_error_package_mismatch">O APK do release não corresponde a este aplicativo.</string>
 </resources>

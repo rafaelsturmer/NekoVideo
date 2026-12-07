@@ -13,6 +13,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,6 +45,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
@@ -51,9 +53,13 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.TextButton
@@ -62,6 +68,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -83,6 +90,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -156,6 +165,8 @@ import com.nkls.nekovideo.findActivity
 import com.nkls.nekovideo.services.FolderVideoScanner
 import com.nkls.nekovideo.components.helpers.DLNACastManager
 import com.nkls.nekovideo.components.helpers.FolderNavigationState
+import com.nkls.nekovideo.components.helpers.update.AppUpdateManager
+import com.nkls.nekovideo.components.helpers.update.AppUpdateState
 import com.nkls.nekovideo.theme.ThemeManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -763,6 +774,50 @@ fun MainScreen(
 
     LaunchedEffect(showPlayerOverlay) {
         (hostActivity as? MainActivity)?.setPlayerOverlayVisible(showPlayerOverlay)
+    }
+
+    LaunchedEffect(Unit) {
+        if (!externalVideoReceived && !isExternalPlayerSession) {
+            AppUpdateManager.checkOnAppOpen(context)
+        }
+    }
+
+    val updateState by AppUpdateManager.state.collectAsState()
+    val mainLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(mainLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                AppUpdateManager.resumeAfterPermissionGrant(context)
+            }
+        }
+        mainLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            mainLifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(updateState, isInPiPMode) {
+        when (val state = updateState) {
+            is AppUpdateState.PendingUserConfirmation -> {
+                if (!isInPiPMode) {
+                    AppUpdateManager.markConfirmationLaunched()
+                    runCatching { hostActivity.startActivity(state.confirmIntent) }
+                }
+            }
+            is AppUpdateState.UpToDate -> {
+                if (state.isManual) {
+                    SortRowMessageCenter.showInfo(context.getString(R.string.update_up_to_date))
+                }
+                AppUpdateManager.dismissState()
+            }
+            is AppUpdateState.Error -> {
+                if (state.isManual) {
+                    SortRowMessageCenter.showError(state.message)
+                }
+                AppUpdateManager.dismissState()
+            }
+            else -> Unit
+        }
     }
 
     LaunchedEffect(openPlayerRequestCount, lastAction, lastTime) {
@@ -1801,6 +1856,139 @@ fun MainScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 )
+            }
+
+            if (!isInPiPMode && !showPlayerOverlay) {
+                when (val state = updateState) {
+                    is AppUpdateState.Downloading, is AppUpdateState.Installing -> {
+                        val isDownloading = state is AppUpdateState.Downloading
+                        val versionName = when (state) {
+                            is AppUpdateState.Downloading -> state.release.versionName
+                            is AppUpdateState.Installing -> state.release.versionName
+                            else -> ""
+                        }
+                        Card(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (isDownloading) {
+                                            stringResource(R.string.update_downloading_title, versionName)
+                                        } else {
+                                            stringResource(R.string.update_installing_title, versionName)
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isDownloading) {
+                                        IconButton(
+                                            onClick = { AppUpdateManager.cancelUpdate() },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = stringResource(R.string.action_cancel),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                if (state is AppUpdateState.Downloading && state.totalBytes > 0L) {
+                                    val progress = (state.downloadedBytes.toFloat() / state.totalBytes.toFloat())
+                                        .coerceIn(0f, 1f)
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            if (!isInPiPMode) {
+                when (val state = updateState) {
+                    is AppUpdateState.PermissionRequired -> {
+                        AlertDialog(
+                            onDismissRequest = { AppUpdateManager.dismissState() },
+                            title = { Text(stringResource(R.string.update_permission_title)) },
+                            text = {
+                                Text(
+                                    stringResource(
+                                        R.string.update_permission_message,
+                                        state.release.versionName
+                                    )
+                                )
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    val settingsIntent = Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:${context.packageName}")
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    runCatching { context.startActivity(settingsIntent) }
+                                }) {
+                                    Text(stringResource(R.string.update_open_settings))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { AppUpdateManager.dismissState() }) {
+                                    Text(stringResource(R.string.update_later))
+                                }
+                            }
+                        )
+                    }
+                    is AppUpdateState.ReadyToInstall -> {
+                        AlertDialog(
+                            onDismissRequest = { AppUpdateManager.dismissState() },
+                            title = {
+                                Text(
+                                    stringResource(
+                                        R.string.update_ready_title,
+                                        state.release.versionName
+                                    )
+                                )
+                            },
+                            text = { Text(stringResource(R.string.update_ready_message)) },
+                            confirmButton = {
+                                Button(onClick = { AppUpdateManager.installReadyUpdate(context) }) {
+                                    Text(stringResource(R.string.update_install_now))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { AppUpdateManager.dismissState() }) {
+                                    Text(stringResource(R.string.update_later))
+                                }
+                            }
+                        )
+                    }
+                    else -> Unit
+                }
             }
         }
 

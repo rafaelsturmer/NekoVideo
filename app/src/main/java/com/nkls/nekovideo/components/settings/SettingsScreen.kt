@@ -30,7 +30,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.BugReport
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.StayCurrentLandscape
 import androidx.compose.material.icons.filled.StayCurrentPortrait
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -118,6 +121,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.nkls.nekovideo.BuildConfig
+import com.nkls.nekovideo.components.helpers.update.AppUpdateManager
+import com.nkls.nekovideo.components.helpers.update.AppUpdateState
 import com.nkls.nekovideo.R
 import com.nkls.nekovideo.language.LanguageManager
 import com.nkls.nekovideo.theme.ThemeManager
@@ -1337,6 +1342,8 @@ private fun RenderSecuritySettingItem(
 fun AboutSettingsScreen() {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    val updateState by AppUpdateManager.state.collectAsState()
+    val isCheckingUpdates = updateState is AppUpdateState.Checking
 
     fun openBugReport() {
         runCatching {
@@ -1349,6 +1356,7 @@ fun AboutSettingsScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1413,6 +1421,20 @@ fun AboutSettingsScreen() {
             title = stringResource(R.string.about_report_bug),
             subtitle = stringResource(R.string.about_report_bug_desc),
             onClick = { openBugReport() }
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        SettingsClickableItem(
+            icon = Icons.Default.SystemUpdate,
+            title = stringResource(R.string.about_check_updates),
+            subtitle = stringResource(
+                if (isCheckingUpdates) R.string.about_checking_updates
+                else R.string.about_check_updates_desc
+            ),
+            loading = isCheckingUpdates,
+            enabled = updateState !is AppUpdateState.Downloading && updateState !is AppUpdateState.Installing,
+            onClick = { AppUpdateManager.checkForUpdate(context, manual = true) }
         )
     }
 }
