@@ -1,5 +1,7 @@
 
 
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -18,9 +20,28 @@ android {
         versionCode = 48
         versionName = "1.12.0"
         buildConfigField("boolean", "PORTABLE_PRIVATE_WRITES", "true")
+        buildConfigField("String", "UPDATE_GITHUB_REPO", "\"rafaelsturmer/NekoVideo\"")
         manifestPlaceholders["tagSyncHostEnabled"] = "true"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    val keystorePropertiesFile = rootProject.file("keystore.properties")
+    val keystoreProperties = Properties().apply {
+        if (keystorePropertiesFile.exists()) {
+            keystorePropertiesFile.inputStream().use(::load)
+        }
+    }
+
+    signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
@@ -49,6 +70,13 @@ android {
             matchingFallbacks += listOf("debug")
         }
         release {
+            signingConfig = signingConfigs.findByName("release")
+            keystoreProperties.getProperty("applicationIdSuffix")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { applicationIdSuffix = it }
+            keystoreProperties.getProperty("appName")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { resValue("string", "app_name", it) }
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false

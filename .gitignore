@@ -29,5 +29,8 @@
 .externalNativeBuild
 .cxx
 local.properties
+keystore.properties
+*.jks
+*.keystore
 /changelog-notes
 /.idea/appInsightsSettings.xml
