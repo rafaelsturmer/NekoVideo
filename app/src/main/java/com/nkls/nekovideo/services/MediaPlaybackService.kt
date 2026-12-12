@@ -52,6 +52,8 @@ class MediaPlaybackService : MediaSessionService() {
         const val EXTRA_SURFACE_HEIGHT = "surface_height"
         const val COMMAND_SET_AUDIO_BOOST = "nekovideo.set_audio_boost"
         const val EXTRA_AUDIO_BOOST_PERCENT = "audio_boost_percent"
+        const val COMMAND_SET_SCRUBBING = "nekovideo.set_scrubbing"
+        const val EXTRA_SCRUBBING_ACTIVE = "scrubbing_active"
         const val COMMAND_SET_PLAYBACK_MODE = "nekovideo.set_playback_mode"
         const val EXTRA_PLAYBACK_MODE = "playback_mode"
         const val EXTRA_SUBTITLE_URI = "subtitle_uri"
@@ -265,6 +267,7 @@ class MediaPlaybackService : MediaSessionService() {
                             if (controller.uid == applicationInfo.uid) {
                                 add(SessionCommand(COMMAND_SET_VIDEO_SURFACE_SIZE, Bundle.EMPTY))
                                 add(SessionCommand(COMMAND_SET_AUDIO_BOOST, Bundle.EMPTY))
+                                add(SessionCommand(COMMAND_SET_SCRUBBING, Bundle.EMPTY))
                             }
                         }
                         .build()
@@ -328,6 +331,14 @@ class MediaPlaybackService : MediaSessionService() {
                     }
                     val boostPercent = args.getInt(EXTRA_AUDIO_BOOST_PERCENT, 100).coerceIn(100, 200)
                     vlcPlayer.setAudioBoostPercent(boostPercent)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                COMMAND_SET_SCRUBBING -> {
+                    val vlcPlayer = player as? VlcPlayer
+                    if (controller.uid != applicationInfo.uid || vlcPlayer == null) {
+                        return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    }
+                    vlcPlayer.setScrubbing(args.getBoolean(EXTRA_SCRUBBING_ACTIVE, false))
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 COMMAND_SET_PLAYBACK_MODE -> {

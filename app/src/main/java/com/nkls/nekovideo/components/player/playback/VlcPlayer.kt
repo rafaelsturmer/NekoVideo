@@ -65,6 +65,7 @@ internal class VlcPlayer(
     private var handleBecomingNoisy = handleAudioBecomingNoisy
     private var playWhenReadyChangeReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
     private var audioBoostPercent = 100
+    private var scrubbing = false
     private var noisyReceiverRegistered = false
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -142,6 +143,7 @@ internal class VlcPlayer(
     }
 
     private fun openCurrentItem() {
+        scrubbing = false
         closeBackend()
         val item = queue.getOrNull(index)?.item ?: return
         try {
@@ -240,12 +242,14 @@ internal class VlcPlayer(
     override fun handleStop(): ListenableFuture<*> = completed {
         startPosition = backend?.positionMs ?: startPosition
         prepared = false
+        scrubbing = false
         updateNoisyReceiver()
         closeBackend()
     }
 
     override fun handleRelease(): ListenableFuture<*> = completed {
         prepared = false
+        scrubbing = false
         updateNoisyReceiver()
         closeBackend()
         handler.removeCallbacksAndMessages(null)
@@ -367,6 +371,12 @@ internal class VlcPlayer(
         if (audioBoostPercent == clamped) return
         audioBoostPercent = clamped
         backend?.setAudioBoostPercent(clamped)
+    }
+
+    fun setScrubbing(active: Boolean) {
+        if (scrubbing == active) return
+        scrubbing = active
+        backend?.setScrubbing(active)
     }
 
     override fun handleSetVolume(volume: Float): ListenableFuture<*> = completed {

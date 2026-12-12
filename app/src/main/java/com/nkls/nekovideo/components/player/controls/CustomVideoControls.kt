@@ -151,7 +151,7 @@ private val CtrlDrawerItemBg = Color.White.copy(alpha = 0.045f)
 private val CtrlDrawerItemActiveBg = Color.White.copy(alpha = 0.09f)
 private val CtrlDrawerItemDestructiveBg = Color(0xFFB84040).copy(alpha = 0.12f)
 private val CtrlDrawerIconBg = Color.White.copy(alpha = 0.07f)
-private const val LIVE_SCRUB_SEEK_INTERVAL_MS = 50L
+private const val LIVE_SCRUB_SEEK_INTERVAL_MS = 32L
 private val CtrlDrawerIconActiveBg = Color(0xFF4CAF50).copy(alpha = 0.18f)
 private val CtrlDrawerDivider = Color.White.copy(alpha = 0.07f)
 private val CtrlDrawerDeleteTint = Color(0xFFFF8A80)
@@ -729,11 +729,11 @@ fun CustomVideoControls(
 
                                         wasPlayingBeforeTimelineSeek =
                                             controller?.isPlaying == true || controller?.playWhenReady == true || latestIsPlaying
-                                        isDragging = true
                                         fineScrubScale = 1.0
                                         isLoadingScrubPreview = allowTimelinePreview && scrubPreviewBitmap == null
                                         tempPosition = TimelineSeekMath.toPositionMs(scrubPosMs, duration)
                                         onSeekStart()
+                                        isDragging = true
                                         down.consume()
 
                                         try {
@@ -748,9 +748,6 @@ fun CustomVideoControls(
                                                 }
 
                                                 val currentX = change.position.x
-                                                val deltaX = currentX - lastX
-                                                lastX = currentX
-
                                                 val verticalOffsetDp =
                                                     kotlin.math.abs(change.position.y - downY) / density.density
                                                 val scale = TimelineSeekMath.precisionScaleForVerticalOffsetDp(
@@ -760,6 +757,13 @@ fun CustomVideoControls(
                                                     usedRelativeMode = true
                                                 }
                                                 fineScrubScale = scale
+
+                                                val deltaX = currentX - lastX
+                                                if (kotlin.math.abs(deltaX) < 0.5f) {
+                                                    change.consume()
+                                                    continue
+                                                }
+                                                lastX = currentX
 
                                                 scrubPosMs = TimelineSeekMath.computeUpdatedScrubPositionMs(
                                                     currentScrubPosMs = scrubPosMs,

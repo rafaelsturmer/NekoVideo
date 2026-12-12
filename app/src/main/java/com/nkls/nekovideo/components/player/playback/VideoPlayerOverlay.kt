@@ -414,6 +414,19 @@ fun VideoPlayerOverlay(
         }
     }
 
+    fun setControllerScrubbing(controller: MediaController?, active: Boolean) {
+        if (controller == null) return
+        val command = SessionCommand(MediaPlaybackService.COMMAND_SET_SCRUBBING, Bundle.EMPTY)
+        if (controller.availableSessionCommands.contains(command)) {
+            controller.sendCustomCommand(
+                command,
+                Bundle().apply {
+                    putBoolean(MediaPlaybackService.EXTRA_SCRUBBING_ACTIVE, active)
+                }
+            )
+        }
+    }
+
     LaunchedEffect(mediaController, audioBoostPercent, volumeBoostEnabled) {
         val effectivePercent = if (volumeBoostEnabled) audioBoostPercent else 100
         applyAudioBoostToController(mediaController, effectivePercent)
@@ -1540,6 +1553,10 @@ fun VideoPlayerOverlay(
 
     DisposableEffect(isVisible, context, playerView) {
         if (!isVisible) {
+            if (isSeekingActive) {
+                isSeekingActive = false
+                setControllerScrubbing(mediaController, false)
+            }
             overlayActuallyVisible = false
             isWaitingForRotationGate = false
             resumeAfterRotationGate = false
@@ -1568,6 +1585,10 @@ fun VideoPlayerOverlay(
             }, ContextCompat.getMainExecutor(appContext))
             onDispose {
                 disposed = true
+                if (isSeekingActive) {
+                    isSeekingActive = false
+                    setControllerScrubbing(mediaController, false)
+                }
                 playerView.player = null
                 mediaController = null
                 MediaController.releaseFuture(future)
@@ -2402,14 +2423,17 @@ fun VideoPlayerOverlay(
                             resumeAfterRotationGate = false
                             controlsVisible = true
                             resetUITimer()
-                            if (!isCasting) mediaController?.pause()
+                            if (!isCasting) setControllerScrubbing(mediaController, true)
                         },
                         onSeekEnd = { wasPlayingBeforeSeek ->
                             isSeekingActive = false
                             controlsVisible = true
                             resetUITimer()
-                            if (!isCasting && wasPlayingBeforeSeek) {
-                                mediaController?.play()
+                            if (!isCasting) {
+                                setControllerScrubbing(mediaController, false)
+                                if (wasPlayingBeforeSeek && mediaController?.playWhenReady != true) {
+                                    mediaController?.play()
+                                }
                             }
                         },
                         onDeleteClick = {

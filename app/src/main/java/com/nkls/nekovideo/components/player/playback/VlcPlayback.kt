@@ -45,6 +45,8 @@ import java.io.File
 import java.io.IOException
 import kotlin.math.roundToInt
 
+private const val SCRUB_POLL_INTERVAL_MS = 16L
+
 @OptIn(UnstableApi::class)
 internal class VlcPlayback(
     private val context: Context,
@@ -103,7 +105,16 @@ internal class VlcPlayback(
     private var trackSelectionParameters: TrackSelectionParameters? = null
     private var externalSubtitles = false
     private var lastTracks = Tracks.EMPTY
+    private var tracksDirty = true
+    private var cachedTracks = Tracks.EMPTY
+    private val scrubCoalescer = ScrubSeekCoalescer()
+    private val scrubPollRunnable = Runnable {
+        if (!closed) pollScrubProgress(bufferingComplete = false)
+    }
     private val waitingForVideoOutput: Boolean get() = output == null && !allowBackgroundPlayback
+    private val keepNativePlayingForScrub: Boolean
+        get() = (scrubCoalescer.isScrubbing || scrubCoalescer.pendingPauseAfterScrub) &&
+            !suppressed && !waitingForVideoOutput
 
     private val audioManager = context.getSystemService(AudioManager::class.java)!!
     private var hasAudioFocus = false
@@ -123,7 +134,12 @@ internal class VlcPlayback(
     var suppressed = false
         private set
     val durationMs: Long get() = player.length.takeIf { it >= 0 } ?: C.TIME_UNSET
-    val positionMs: Long get() = if (closed) closedPositionMs else pendingPosition ?: player.time.coerceAtLeast(0)
+    val positionMs: Long
+        get() = if (closed) {
+            closedPositionMs
+        } else {
+            pendingPosition ?: scrubCoalescer.coalescedPositionMs ?: player.time.coerceAtLeast(0)
+        }
     val seekable: Boolean get() = player.isSeekable
     val canRestoreOnNewOutput: Boolean
         get() = nativePlaybackRequested && playbackState != Player.STATE_ENDED && error == null
@@ -304,7 +320,7 @@ internal class VlcPlayback(
             if (opening && !waitingForVideoOutput) requestAudioFocus()
             if (started && !suppressed && !waitingForVideoOutput) player.play()
         } else {
-            if (started) player.pause()
+            if (started && !keepNativePlayingForScrub) player.pause()
             abandonAudioFocus()
             suppressed = false
         }
@@ -313,9 +329,85 @@ internal class VlcPlayback(
 
     fun seekTo(position: Long) {
         if (started && seekable) {
-            player.setTime(position)
+            val toDispatch = scrubCoalescer.onSeekRequested(
+                positionMs = position,
+                nowMs = SystemClock.uptimeMillis(),
+                currentDisplayedPictures = media?.stats?.displayedPictures ?: displayedPictures
+            )
+            if (toDispatch != null) {
+                player.setTime(toDispatch, true)
+                if (scrubCoalescer.inFlight) {
+                    handler.removeCallbacks(scrubPollRunnable)
+                    handler.postDelayed(scrubPollRunnable, SCRUB_POLL_INTERVAL_MS)
+                }
+            } else if (scrubCoalescer.inFlight && !handler.hasCallbacks(scrubPollRunnable)) {
+                handler.postDelayed(scrubPollRunnable, SCRUB_POLL_INTERVAL_MS)
+            }
         } else {
             pendingPosition = position
+        }
+    }
+
+    fun setScrubbing(active: Boolean) {
+        if (closed) return
+        if (active) {
+            scrubCoalescer.onScrubStart()
+            updateVolume()
+            if (started && !suppressed && !waitingForVideoOutput && !player.isPlaying) {
+                player.play()
+            }
+            return
+        }
+
+        val shouldPauseWhenDone = !playWhenReady || suppressed || waitingForVideoOutput
+        val (finalSeek, pauseNow) = scrubCoalescer.onScrubEnd(
+            shouldPauseWhenDone = shouldPauseWhenDone,
+            nowMs = SystemClock.uptimeMillis(),
+            currentDisplayedPictures = media?.stats?.displayedPictures ?: displayedPictures
+        )
+        if (finalSeek != null && started && seekable) {
+            player.setTime(finalSeek, true)
+            handler.removeCallbacks(scrubPollRunnable)
+            handler.postDelayed(scrubPollRunnable, SCRUB_POLL_INTERVAL_MS)
+        } else if (scrubCoalescer.inFlight) {
+            if (!handler.hasCallbacks(scrubPollRunnable)) {
+                handler.postDelayed(scrubPollRunnable, SCRUB_POLL_INTERVAL_MS)
+            }
+        } else {
+            handler.removeCallbacks(scrubPollRunnable)
+        }
+
+        if (pauseNow && started) {
+            player.pause()
+        } else if (!shouldPauseWhenDone && started && !player.isPlaying) {
+            player.play()
+        }
+        updateVolume()
+    }
+
+    private fun pollScrubProgress(bufferingComplete: Boolean) {
+        val (nextSeek, pauseNow) = scrubCoalescer.onProgressCheck(
+            nowMs = SystemClock.uptimeMillis(),
+            currentDisplayedPictures = media?.stats?.displayedPictures ?: displayedPictures,
+            bufferingComplete = bufferingComplete
+        )
+        if (nextSeek != null && started && seekable) {
+            player.setTime(nextSeek, true)
+            handler.removeCallbacks(scrubPollRunnable)
+            handler.postDelayed(scrubPollRunnable, SCRUB_POLL_INTERVAL_MS)
+        } else if (scrubCoalescer.inFlight) {
+            if (!handler.hasCallbacks(scrubPollRunnable)) {
+                handler.postDelayed(scrubPollRunnable, SCRUB_POLL_INTERVAL_MS)
+            }
+        } else {
+            handler.removeCallbacks(scrubPollRunnable)
+        }
+
+        if (pauseNow) {
+            if (started && (!playWhenReady || suppressed || waitingForVideoOutput)) {
+                player.pause()
+            }
+            updateVolume()
         }
     }
 
@@ -369,11 +461,16 @@ internal class VlcPlayback(
                 ?.getTrackFormat(0)?.id?.toIntOrNull()
             else -> null
         }
-        if (nextId != null && nextId != selectedId) select(nextId)
+        if (nextId != null && nextId != selectedId && select(nextId)) {
+            tracksDirty = true
+        }
     }
 
     fun tracks(): Tracks {
         if (!started) return Tracks.EMPTY
+        if (!tracksDirty) {
+            return if (playbackState == Player.STATE_ENDED && cachedTracks.groups.isEmpty()) lastTracks else cachedTracks
+        }
         val source = media ?: return Tracks.EMPTY
         val details = (0 until source.trackCount).mapNotNull(source::getTrack).associateBy { it.id to it.type }
         val available = Tracks(buildList {
@@ -394,6 +491,8 @@ internal class VlcPlayback(
             addTracks(player.videoTracks, player.videoTrack, IMedia.Track.Type.Video, MimeTypes.VIDEO_UNKNOWN)
             addTracks(player.spuTracks, player.spuTrack, IMedia.Track.Type.Text, MimeTypes.TEXT_UNKNOWN)
         })
+        tracksDirty = false
+        cachedTracks = available
         if (available.groups.isNotEmpty()) lastTracks = available
         return if (playbackState == Player.STATE_ENDED && available.groups.isEmpty()) lastTracks else available
     }
@@ -403,22 +502,38 @@ internal class VlcPlayback(
         when (event.type) {
             MediaPlayer.Event.Playing -> {
                 started = true
+                tracksDirty = true
                 playbackState = Player.STATE_READY
                 applyPendingSeek()
                 player.rate = playbackSpeed
                 trackSelectionParameters?.let(::setTrackSelection)
-                if (!playWhenReady || suppressed || waitingForVideoOutput) player.pause()
+                if ((!playWhenReady && !keepNativePlayingForScrub) || suppressed || waitingForVideoOutput) player.pause()
                 updateVolume()
             }
             MediaPlayer.Event.Buffering -> {
-                playbackState = if (started && (event.buffering >= 100f || !playWhenReady || suppressed || waitingForVideoOutput)) {
+                val previousState = playbackState
+                playbackState = if (started && (scrubCoalescer.isScrubbing || event.buffering >= 100f || !playWhenReady || suppressed || waitingForVideoOutput)) {
                     Player.STATE_READY
                 } else {
                     Player.STATE_BUFFERING
                 }
+                if (event.buffering >= 100f) {
+                    pollScrubProgress(bufferingComplete = true)
+                }
+                val firstFrame = detectFirstFrame()
+                if (playbackState != previousState || firstFrame) {
+                    onChanged()
+                }
+                return
             }
             MediaPlayer.Event.SeekableChanged -> applyPendingSeek()
-            MediaPlayer.Event.ESAdded -> trackSelectionParameters?.let(::setTrackSelection)
+            MediaPlayer.Event.ESAdded -> {
+                tracksDirty = true
+                trackSelectionParameters?.let(::setTrackSelection)
+            }
+            MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> {
+                tracksDirty = true
+            }
             MediaPlayer.Event.EndReached -> {
                 playbackState = Player.STATE_ENDED
                 // LibVLC can report EOF when detaching the only selected stream (video without audio).
@@ -432,9 +547,14 @@ internal class VlcPlayback(
                 fail(IOException("LibVLC could not play this video"))
                 return
             }
-            MediaPlayer.Event.TimeChanged, MediaPlayer.Event.Vout, MediaPlayer.Event.PositionChanged,
-            MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected,
-            MediaPlayer.Event.LengthChanged, MediaPlayer.Event.Paused -> Unit
+            MediaPlayer.Event.TimeChanged, MediaPlayer.Event.PositionChanged -> {
+                pollScrubProgress(bufferingComplete = false)
+                if (detectFirstFrame()) {
+                    onChanged()
+                }
+                return
+            }
+            MediaPlayer.Event.Vout, MediaPlayer.Event.LengthChanged, MediaPlayer.Event.Paused -> Unit
             else -> return
         }
         detectFirstFrame()
@@ -462,13 +582,15 @@ internal class VlcPlayback(
     private fun applyPendingSeek() {
         val position = pendingPosition ?: return
         if (started && seekable) {
-            player.setTime(position)
+            player.setTime(position, true)
             pendingPosition = null
         }
     }
 
     private fun updateVolume() {
-        val target = if (playWhenReady && !suppressed && started && !waitingForVideoOutput) {
+        val target = if (!scrubCoalescer.isScrubbing && !scrubCoalescer.pendingPauseAfterScrub &&
+            playWhenReady && !suppressed && started && !waitingForVideoOutput
+        ) {
             (volume * audioBoostPercent).roundToInt().coerceIn(0, 200)
         } else {
             0
@@ -511,6 +633,8 @@ internal class VlcPlayback(
         closed = true
         subtitleLoading?.cancel()
         handler.removeCallbacks(checkVideoFrame)
+        handler.removeCallbacks(scrubPollRunnable)
+        scrubCoalescer.reset()
         removeOutputCallbacks()
         abandonAudioFocus()
         player.setEventListener(null)
