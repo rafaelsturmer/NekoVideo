@@ -1,14 +1,17 @@
 package com.nkls.nekovideo.components.player
 
 import android.annotation.SuppressLint
+import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
@@ -66,6 +69,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -78,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.ComponentActivity
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -219,6 +225,26 @@ fun VideoPlayerOverlay(
     // ✅ Observar estado de PIP da MainActivity (usando State para reatividade)
     val mainActivity = activity as? MainActivity
     val isInPiPMode by mainActivity?.isInPiPModeState ?: remember { mutableStateOf(false) }
+    var autoPiPEnabled by remember {
+        mutableStateOf(
+            context.getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE)
+                .getBoolean("auto_pip", true)
+        )
+    }
+    var playerViewWindowRect by remember { mutableStateOf<Rect?>(null) }
+
+    DisposableEffect(context) {
+        val prefs = context.getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { sharedPrefs, key ->
+            if (key == "auto_pip") {
+                autoPiPEnabled = sharedPrefs.getBoolean("auto_pip", true)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
 
     // Estados para controles customizados
     var controlsVisible by remember { mutableStateOf(false) }
@@ -336,10 +362,74 @@ fun VideoPlayerOverlay(
         resetVideoZoom()
     }
 
-    // ✅ Esconder controles quando entrar no PIP
+    // ✅ Esconder controles e resetar zoom quando entrar no PIP
     LaunchedEffect(isInPiPMode) {
         if (isInPiPMode) {
             controlsVisible = false
+            resetVideoZoom()
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    fun buildCurrentPiPParams(autoEnter: Boolean): PictureInPictureParams {
+        val rawSize = lastKnownVideoSize
+            ?: mediaController?.videoSize?.takeIf { it.width > 0 && it.height > 0 }
+        val effectiveW = if (rawSize != null && rawSize.width > 0 && rawSize.height > 0) {
+            val par = if (rawSize.pixelWidthHeightRatio > 0f) rawSize.pixelWidthHeightRatio else 1f
+            (rawSize.width * par).roundToInt().coerceAtLeast(1)
+        } else {
+            0
+        }
+        val effectiveH = rawSize?.height ?: 0
+        val (aspectW, aspectH) = PiPUtils.computeClampedAspectRatioPair(effectiveW, effectiveH)
+
+        val rectHint = playerViewWindowRect?.let { container ->
+            if (videoZoom <= 1.01f) {
+                PiPUtils.computeFittedSourceRect(
+                    PiPUtils.PiPRect(container.left, container.top, container.right, container.bottom),
+                    aspectW,
+                    aspectH
+                )?.let { Rect(it.left, it.top, it.right, it.bottom) }
+            } else {
+                container
+            }
+        }
+
+        return PiPUtils.createPiPParams(
+            context = context,
+            isPlaying = isPlaying,
+            videoWidth = effectiveW,
+            videoHeight = effectiveH,
+            sourceRectHint = rectHint,
+            autoEnterEnabled = autoEnter
+        )
+    }
+
+    LaunchedEffect(
+        isVisible,
+        isPlaying,
+        isCasting,
+        isInPiPMode,
+        autoPiPEnabled,
+        lastKnownVideoSize,
+        currentPlaybackState,
+        playerViewWindowRect,
+        videoZoom
+    ) {
+        if (mainActivity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@LaunchedEffect
+        if (!isVisible) {
+            mainActivity.disableAutoPiP()
+        } else {
+            val isActivelyPlaying = isPlaying ||
+                (currentPlaybackState == Player.STATE_BUFFERING && mediaController?.playWhenReady == true)
+            val autoEnter = autoPiPEnabled && isActivelyPlaying && !isCasting && !isInPiPMode
+            mainActivity.updatePiPParams(buildCurrentPiPParams(autoEnter = autoEnter))
+        }
+    }
+
+    DisposableEffect(mainActivity) {
+        onDispose {
+            mainActivity?.disableAutoPiP()
         }
     }
 
@@ -1650,9 +1740,13 @@ fun VideoPlayerOverlay(
         }
     }
 
-    DisposableEffect(isVisible, isPlaying, isInPiPMode) {
+    val shouldKeepScreenOn = isVisible && (
+        isPlaying ||
+            (currentPlaybackState == Player.STATE_BUFFERING && mediaController?.playWhenReady == true)
+        )
+
+    DisposableEffect(shouldKeepScreenOn, isInPiPMode) {
         val window = activity?.window
-        val shouldKeepScreenOn = isVisible && (isPlaying || isInPiPMode)
 
         playerView.keepScreenOn = shouldKeepScreenOn
         if (window != null) {
@@ -1670,15 +1764,22 @@ fun VideoPlayerOverlay(
     }
 
     // Reaplicar flags quando o app volta do background
-    DisposableEffect(lifecycleOwner, isVisible, isPlaying, isInPiPMode) {
+    DisposableEffect(lifecycleOwner, isVisible, shouldKeepScreenOn, isInPiPMode) {
         Log.d("BackDebug", "🎬 VideoPlayerOverlay - DisposableEffect montado, isVisible: $isVisible")
 
         val observer = LifecycleEventObserver { _, event ->
             Log.d("BackDebug", "🎬 VideoPlayerOverlay - Lifecycle event: $event, isVisible: $isVisible")
 
             if (event == Lifecycle.Event.ON_START && isVisible && isInPiPMode) {
-                playerView.keepScreenOn = true
-                activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                playerView.keepScreenOn = shouldKeepScreenOn
+                val window = activity?.window
+                if (window != null) {
+                    if (shouldKeepScreenOn) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
             } else if (event == Lifecycle.Event.ON_RESUME && isVisible) {
                 Log.d("BackDebug", "🎬 VideoPlayerOverlay - ON_RESUME com overlay visível, reaplicando flags")
                 val window = activity?.window ?: return@LifecycleEventObserver
@@ -1691,7 +1792,6 @@ fun VideoPlayerOverlay(
                     systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 }
 
-                val shouldKeepScreenOn = isPlaying || isInPiPMode
                 playerView.keepScreenOn = shouldKeepScreenOn
                 if (shouldKeepScreenOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -2104,6 +2204,20 @@ fun VideoPlayerOverlay(
                         factory = { playerView },
                         modifier = Modifier
                             .fillMaxSize()
+                            .onGloballyPositioned { coordinates ->
+                                if (!isInPiPMode) {
+                                    val bounds = coordinates.boundsInWindow()
+                                    val nextRect = Rect(
+                                        bounds.left.roundToInt(),
+                                        bounds.top.roundToInt(),
+                                        bounds.right.roundToInt(),
+                                        bounds.bottom.roundToInt()
+                                    )
+                                    if (!nextRect.isEmpty && nextRect != playerViewWindowRect) {
+                                        playerViewWindowRect = nextRect
+                                    }
+                                }
+                            }
                             .graphicsLayer {
                                 scaleX = videoZoom
                                 scaleY = videoZoom
@@ -2328,7 +2442,12 @@ fun VideoPlayerOverlay(
                         },
                         onPiPClick = {
                             controlsVisible = false
-                            (activity as? MainActivity)?.enterPiPMode()
+                            resetVideoZoom()
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                mainActivity?.enterPiPMode(buildCurrentPiPParams(autoEnter = false))
+                            } else {
+                                mainActivity?.enterPiPMode()
+                            }
                         },
                         sleepTimerActive = sleepTimerActive,
                         sleepTimerEndAtMs = sleepTimerEndAtMs,

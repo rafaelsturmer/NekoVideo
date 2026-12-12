@@ -119,7 +119,7 @@ import com.nkls.nekovideo.components.helpers.FolderLockManager
 import com.nkls.nekovideo.components.helpers.LockedPlaybackSession
 import com.nkls.nekovideo.components.helpers.PlaylistManager
 import com.nkls.nekovideo.components.helpers.PlaylistNavigator
-import com.nkls.nekovideo.components.helpers.formatPlayerTime
+import com.nkls.nekovideo.components.helpers.formatVideoTime
 import com.nkls.nekovideo.components.helpers.DLNACastManager
 import com.nkls.nekovideo.components.helpers.XorMediaDataSource
 import kotlinx.coroutines.Dispatchers
@@ -711,7 +711,7 @@ fun CustomVideoControls(
                                         }
                                     }
                                     Text(
-                                        text = formatPlayerTime(tempPosition),
+                                        text = formatVideoTime(tempPosition),
                                         color = Color.White,
                                         fontSize = 11.sp,
                                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -733,7 +733,7 @@ fun CustomVideoControls(
                     ) {
                         // Tempo atual
                         Text(
-                            text = formatPlayerTime(if (isDragging) tempPosition else currentPosition),
+                            text = formatVideoTime(if (isDragging) tempPosition else currentPosition),
                             color = Color.White.copy(alpha = 0.75f),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Light
@@ -760,7 +760,7 @@ fun CustomVideoControls(
                         ) {
                             // Duração total
                             Text(
-                                text = formatPlayerTime(duration),
+                                text = formatVideoTime(duration),
                                 color = Color.White.copy(alpha = 0.75f),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Light

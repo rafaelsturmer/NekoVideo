@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.Player
 import com.nkls.nekovideo.components.OptimizedThumbnailManager
 import com.nkls.nekovideo.components.helpers.DLNACastManager
 import com.nkls.nekovideo.components.helpers.FilesManager
@@ -36,6 +37,7 @@ import com.nkls.nekovideo.components.helpers.PlaylistManager
 import com.nkls.nekovideo.components.helpers.VideoTagStore
 import com.nkls.nekovideo.components.pages.mainscreen.MainScreen
 import com.nkls.nekovideo.components.player.MediaControllerManager
+import com.nkls.nekovideo.components.player.PiPUtils
 import com.nkls.nekovideo.language.LanguageManager
 import com.nkls.nekovideo.services.FolderVideoScanner
 import com.nkls.nekovideo.theme.NekoVideoTheme
@@ -103,21 +105,38 @@ class MainActivity : AppCompatActivity() {
     val isInPiPModeState get() = _isInPiPMode  // ✅ Expor State para Compose observar
     private var isEnteringPiP = false
     private var isPlayerOverlayVisible = false
+    private var lastPiPParams: PictureInPictureParams? = null
+
+    private fun isPlaybackActiveForScreenOn(): Boolean {
+        val controller = MediaControllerManager.getCurrentController() ?: return false
+        return controller.isPlaying ||
+            (controller.playWhenReady && controller.playbackState == Player.STATE_BUFFERING)
+    }
 
     fun setPlayerOverlayVisible(visible: Boolean) {
         isPlayerOverlayVisible = visible
+        if (!visible) {
+            disableAutoPiP()
+        }
+    }
+
+    fun disableAutoPiP() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            updatePiPParams(PiPUtils.createDisabledAutoPiPParams())
+        }
     }
 
     // ✅ FUNÇÕES PIP
-    fun enterPiPMode() {
+    fun enterPiPMode(params: PictureInPictureParams? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 isEnteringPiP = true
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
+                val targetParams = params ?: lastPiPParams ?: PiPUtils.createPiPParams(
+                    this,
+                    isPlaying = isPlaybackActiveForScreenOn()
+                )
 
-                if (!enterPictureInPictureMode(params)) {
+                if (!enterPictureInPictureMode(targetParams)) {
                     isEnteringPiP = false
                 }
             } catch (e: Exception) {
@@ -129,6 +148,7 @@ class MainActivity : AppCompatActivity() {
 
     @RequiresApi(Build.VERSION_CODES.O)
     fun updatePiPParams(params: PictureInPictureParams) {
+        lastPiPParams = params
         try {
             setPictureInPictureParams(params)
         } catch (e: Exception) {
@@ -144,7 +164,7 @@ class MainActivity : AppCompatActivity() {
         isEnteringPiP = false
         _isInPiPMode.value = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
-            keepScreenOn(true)
+            keepScreenOn(isPlaybackActiveForScreenOn())
         }
 
         Log.d("MainActivity", "PiP mode: $isInPictureInPictureMode")
@@ -299,16 +319,16 @@ class MainActivity : AppCompatActivity() {
         val autoPiPEnabled = getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE)
             .getBoolean("auto_pip", true)
         val playWhenReady = MediaControllerManager.getCurrentController()?.playWhenReady == true
-
-        if (
-            autoPiPEnabled &&
+        val shouldAutoEnterPiP = autoPiPEnabled &&
             isPlayerOverlayVisible &&
             playWhenReady &&
             !DLNACastManager.getInstance(this).isConnected &&
-            !_isInPiPMode.value &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-        ) {
-            enterPiPMode()
+            !_isInPiPMode.value
+
+        if (shouldAutoEnterPiP) {
+            if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
+                enterPiPMode()
+            }
         } else {
             pausePlaybackForBackgroundIfNeeded()
         }
@@ -318,14 +338,14 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         if (isInPictureInPictureMode || _isInPiPMode.value) {
-            keepScreenOn(true)
+            keepScreenOn(isPlaybackActiveForScreenOn())
         }
     }
 
     override fun onPause() {
         super.onPause()
         val inPiP = isInPictureInPictureMode || _isInPiPMode.value || isEnteringPiP
-        if (!inPiP) {
+        if (!inPiP || !isPlaybackActiveForScreenOn()) {
             keepScreenOn(false)
         }
         OptimizedThumbnailManager.cancelLoading("")

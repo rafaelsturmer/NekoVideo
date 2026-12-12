@@ -27,13 +27,3 @@ private fun formatVideoTime(totalMinutes: Long, seconds: Long): String {
         String.format("%02d:%02d", minutes, seconds)
     }
 }
-
-internal fun formatPlayerTime(timeMs: Long): String {
-    if (timeMs <= 0L) return "00:00:00"
-
-    val totalSeconds = timeMs / 1_000L
-    val hours = totalSeconds / 3_600L
-    val minutes = (totalSeconds % 3_600L) / 60L
-    val seconds = totalSeconds % 60L
-    return String.format("%02d:%02d:%02d", hours, minutes, seconds)
-}
