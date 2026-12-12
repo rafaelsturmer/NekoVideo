@@ -118,15 +118,18 @@ import com.nkls.nekovideo.components.CastDisconnectDialog
 import com.nkls.nekovideo.components.OptimizedThumbnailManager
 import com.nkls.nekovideo.components.VideoTagsDialog
 import com.nkls.nekovideo.components.helpers.CastManager
+import com.nkls.nekovideo.components.helpers.ContinueWatchingStore
 import com.nkls.nekovideo.components.helpers.DLNACastManager
 import com.nkls.nekovideo.components.helpers.CastPlaybackHandoff
 import com.nkls.nekovideo.components.helpers.FilesManager
 import com.nkls.nekovideo.components.helpers.FolderLockManager
 import com.nkls.nekovideo.components.helpers.LockedPlaybackSession
+import com.nkls.nekovideo.components.helpers.PlaybackDeletionSync
 import com.nkls.nekovideo.components.helpers.PlaylistManager
 import com.nkls.nekovideo.components.helpers.PlaylistNavigator
 import com.nkls.nekovideo.components.helpers.TagEntity
 import com.nkls.nekovideo.components.helpers.TagScope
+import com.nkls.nekovideo.components.helpers.VideoProgressStore
 import com.nkls.nekovideo.components.helpers.VideoTagStore
 import com.nkls.nekovideo.components.player.PlayerUtils.findActivity
 import com.nkls.nekovideo.components.settings.SettingsManager
@@ -623,16 +626,28 @@ fun VideoPlayerOverlay(
         mediaController?.pause()
     }
 
+    fun clearMissingVideoProgress() {
+        val targetPath = currentVideoPath.takeIf { it.isNotBlank() } ?: return
+        VideoProgressStore.clearForPathTree(context, targetPath)
+        ContinueWatchingStore.get(context)?.let { entry ->
+            if (PlaybackDeletionSync.isPathAffected(entry.videoPath, targetPath)) {
+                ContinueWatchingStore.clear(context)
+            }
+        }
+    }
+
     fun closeOverlayForMissingVideo() {
         showMissingVideoDialog = false
         shouldResumeAfterOverlayDialog = false
         shouldResumeAfterTagsDialog = false
+        clearMissingVideoProgress()
         mediaController?.pause()
         mediaController?.clearMediaItems()
         mediaController?.stop()
         playerView.player = null
+        PlaylistManager.clear()
         MediaControllerManager.disconnect()
-        MediaPlaybackService.stopService(context)
+        MediaPlaybackService.stopService(context, persistContinueWatching = false)
         onDismiss()
     }
 
@@ -640,12 +655,14 @@ fun VideoPlayerOverlay(
         showMissingVideoDialog = false
         shouldResumeAfterOverlayDialog = false
         shouldResumeAfterTagsDialog = false
+        clearMissingVideoProgress()
         mediaController?.pause()
         mediaController?.clearMediaItems()
         mediaController?.stop()
         playerView.player = null
+        PlaylistManager.clear()
         MediaControllerManager.disconnect()
-        MediaPlaybackService.stopService(context)
+        MediaPlaybackService.stopService(context, persistContinueWatching = false)
         FolderVideoScanner.startScan(context, forceRefresh = true)
         onDismiss()
     }
@@ -1506,18 +1523,24 @@ fun VideoPlayerOverlay(
         val missingVideoSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
         AppBottomSheet(
-            onDismissRequest = { },
+            onDismissRequest = { closeOverlayForMissingVideo() },
             sheetState = missingVideoSheetState,
             title = stringResource(R.string.video_not_found_title)
         ) {
             Text(
                 text = stringResource(R.string.video_not_found_message, missingVideoTitle)
             )
-            TextButton(
-                onClick = { refreshLibraryAfterMissingVideo() },
-                modifier = Modifier.align(Alignment.End)
-            ) {
-                Text(text = stringResource(R.string.video_not_found_action_refresh))
+            Row(modifier = Modifier.align(Alignment.End)) {
+                TextButton(
+                    onClick = { closeOverlayForMissingVideo() }
+                ) {
+                    Text(text = stringResource(R.string.close))
+                }
+                TextButton(
+                    onClick = { refreshLibraryAfterMissingVideo() }
+                ) {
+                    Text(text = stringResource(R.string.video_not_found_action_refresh))
+                }
             }
         }
     }
@@ -1560,6 +1583,8 @@ fun VideoPlayerOverlay(
             overlayActuallyVisible = false
             isWaitingForRotationGate = false
             resumeAfterRotationGate = false
+            showMissingVideoDialog = false
+            playbackSourceErrorUri = null
             gatedMediaUri = null
             hasLoadedVideo = false
             hasRenderedFirstFrame = false
@@ -1735,6 +1760,8 @@ fun VideoPlayerOverlay(
                     } else if (!mediaFile.exists()) {
                         Log.w("VideoPlayer", "Arquivo ausente detectado via onPlayerError: $mediaUri")
                         showMissingVideoState(mediaUri)
+                    } else {
+                        playbackSourceErrorUri = mediaUri
                     }
                 }
 
@@ -1886,7 +1913,7 @@ fun VideoPlayerOverlay(
             onDismiss = { showCastDisconnectDialog = false },
             onConfirm = {
                 showCastDisconnectDialog = false
-                val castPosition = castManager.currentPositionMs
+                val castPosition = castManager.resolveHandoffPositionMs()
                 val castTitle = castManager.currentTitle
                 val castPlaylist = castManager.currentPlaylistSnapshot().ifEmpty {
                     listOfNotNull(castManager.currentVideoPath.takeIf { it.isNotBlank() })
@@ -1907,7 +1934,9 @@ fun VideoPlayerOverlay(
                             playWhenReady = false
                         )
                     } else if (controller?.currentMediaItem != null) {
-                        controller.seekTo(castPosition.coerceAtLeast(0L))
+                        if (castPosition > 0L) {
+                            controller.seekTo(castPosition)
+                        }
                         controller.pause()
                     } else {
                         onDismiss()
@@ -2413,7 +2442,7 @@ fun VideoPlayerOverlay(
                         currentPosition = currentPosition,
                         duration = duration,
                         isPlaying = isPlaying,
-                        hideTransportControls = isCasting && seekIndicator != null,
+                        hideTransportControls = isSeekingActive || (isCasting && seekIndicator != null),
                         videoTitle = currentVideoTitle,
                         videoPath = currentVideoPath,
                         allowTimelinePreview = allowTimelinePreview,

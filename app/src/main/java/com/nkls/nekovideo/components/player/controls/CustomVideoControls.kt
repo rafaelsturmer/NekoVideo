@@ -119,11 +119,14 @@ import com.nkls.nekovideo.R
 import com.nkls.nekovideo.components.AppBottomSheet
 import androidx.media3.session.MediaController
 import com.nkls.nekovideo.MediaPlaybackService
+import com.nkls.nekovideo.components.helpers.ContinueWatchingStore
 import com.nkls.nekovideo.components.helpers.FilesManager
 import com.nkls.nekovideo.components.helpers.FolderLockManager
 import com.nkls.nekovideo.components.helpers.LockedPlaybackSession
+import com.nkls.nekovideo.components.helpers.PlaybackDeletionSync
 import com.nkls.nekovideo.components.helpers.PlaylistManager
 import com.nkls.nekovideo.components.helpers.PlaylistNavigator
+import com.nkls.nekovideo.components.helpers.VideoProgressStore
 import com.nkls.nekovideo.components.helpers.formatVideoTime
 import com.nkls.nekovideo.components.helpers.DLNACastManager
 import com.nkls.nekovideo.components.helpers.XorMediaDataSource
@@ -455,11 +458,13 @@ fun CustomVideoControls(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (!showSleepTimerDialog) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.24f))
-            )
+            if (!isDragging) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.24f))
+                )
+            }
 
             // Header com gradiente
             Box(
@@ -609,7 +614,7 @@ fun CustomVideoControls(
             }
 
             // Controles centrais
-            if (!hideTransportControls) Row(
+            if (!hideTransportControls && !isDragging) Row(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalArrangement = Arrangement.spacedBy(28.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1591,6 +1596,12 @@ suspend fun deleteCurrentVideo(
         }
 
         if (success) {
+            VideoProgressStore.clearForPathTree(context, videoPath)
+            ContinueWatchingStore.get(context)?.let { entry ->
+                if (PlaybackDeletionSync.isPathAffected(entry.videoPath, videoPath)) {
+                    ContinueWatchingStore.clear(context)
+                }
+            }
             val removedPlaylistIndex = PlaylistManager.getCurrentIndex()
 
             withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -1607,7 +1618,7 @@ suspend fun deleteCurrentVideo(
                     )
                 }
                 PlaylistManager.RemovalResult.PlaylistEmpty -> {
-                    MediaPlaybackService.stopService(context)
+                    MediaPlaybackService.stopService(context, persistContinueWatching = false)
                 }
                 else -> {}
             }

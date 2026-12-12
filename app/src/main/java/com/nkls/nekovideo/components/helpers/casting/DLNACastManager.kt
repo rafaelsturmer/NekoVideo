@@ -6,6 +6,7 @@ import android.net.wifi.WifiManager
 import android.os.SystemClock
 import android.util.Log
 import com.nkls.nekovideo.MediaPlaybackService
+import com.nkls.nekovideo.components.helpers.casting.CastProgressGuard
 import com.nkls.nekovideo.components.helpers.casting.ChromecastDiscovery
 import com.nkls.nekovideo.components.helpers.casting.ChromecastSession
 import com.nkls.nekovideo.components.player.PlaybackModeSettings
@@ -102,8 +103,10 @@ class DLNACastManager(private val context: Context) {
 
     private var stoppedByUser = false
     @Volatile private var isLoadingTrack = false
-    @Volatile private var pendingInitialResumeTargetMs = 0L
+    private val progressGuard = CastProgressGuard()
     private var lastProgressPersistAtMs = 0L
+
+    fun resolveHandoffPositionMs(): Long = progressGuard.resolveHandoffPositionMs()
 
     private var connectionListener: ((Boolean) -> Unit)? = null
 
@@ -335,19 +338,21 @@ class DLNACastManager(private val context: Context) {
             durationMs = status.durationMs
         }
         isPlaying = status.playerState == "PLAYING"
-        if (pendingInitialResumeTargetMs > 0L && currentPositionMs >= pendingInitialResumeTargetMs) {
-            pendingInitialResumeTargetMs = 0L
+        if (!isLoadingTrack) {
+            progressGuard.onReceiverStatus(currentPositionMs, isPlaying)
         }
 
+        val persistablePositionMs = progressGuard.persistablePositionMs()
         val now = System.currentTimeMillis()
-        val shouldPersistProgress = !isLoadingTrack && currentTitle.isNotBlank() && durationMs > 0L && (
-            (isPlaying && now - lastProgressPersistAtMs >= PROGRESS_PERSIST_INTERVAL_MS) ||
-                (!isPlaying && currentPositionMs != lastChromecastPersistedPositionMs)
-            )
-        if (shouldPersistProgress) {
-            persistCurrentCastProgress()
-            lastChromecastPersistedPositionMs = currentPositionMs
-            lastProgressPersistAtMs = now
+        if (persistablePositionMs != null && !isLoadingTrack && currentTitle.isNotBlank() && durationMs > 0L) {
+            val shouldPersistProgress =
+                (isPlaying && now - lastProgressPersistAtMs >= PROGRESS_PERSIST_INTERVAL_MS) ||
+                    (!isPlaying && persistablePositionMs != lastChromecastPersistedPositionMs)
+            if (shouldPersistProgress) {
+                persistCurrentCastProgress()
+                lastChromecastPersistedPositionMs = persistablePositionMs
+                lastProgressPersistAtMs = now
+            }
         }
 
         if (
@@ -433,9 +438,6 @@ class DLNACastManager(private val context: Context) {
                     if (positionInfo != null) {
                         currentPositionMs = positionInfo.first
                         durationMs = positionInfo.second
-                        if (pendingInitialResumeTargetMs > 0L && currentPositionMs >= pendingInitialResumeTargetMs) {
-                            pendingInitialResumeTargetMs = 0L
-                        }
                     }
 
                     val transportResponse = sendSoapDetailed(
@@ -454,16 +456,21 @@ class DLNACastManager(private val context: Context) {
 
                     if (transportState != null) {
                         isPlaying = transportState == "PLAYING"
+                        if (!isLoadingTrack && positionInfo != null) {
+                            progressGuard.onReceiverStatus(currentPositionMs, isPlaying)
+                        }
 
+                        val persistablePositionMs = progressGuard.persistablePositionMs()
                         val now = System.currentTimeMillis()
-                        val shouldPersistProgress = !isLoadingTrack && currentTitle.isNotBlank() && durationMs > 0L && (
-                            (isPlaying && now - lastProgressPersistAtMs >= PROGRESS_PERSIST_INTERVAL_MS) ||
-                                (!isPlaying && currentPositionMs != lastPersistedPositionMs)
-                            )
-                        if (shouldPersistProgress) {
-                            persistCurrentCastProgress()
-                            lastPersistedPositionMs = currentPositionMs
-                            lastProgressPersistAtMs = now
+                        if (persistablePositionMs != null && !isLoadingTrack && currentTitle.isNotBlank() && durationMs > 0L) {
+                            val shouldPersistProgress =
+                                (isPlaying && now - lastProgressPersistAtMs >= PROGRESS_PERSIST_INTERVAL_MS) ||
+                                    (!isPlaying && persistablePositionMs != lastPersistedPositionMs)
+                            if (shouldPersistProgress) {
+                                persistCurrentCastProgress()
+                                lastPersistedPositionMs = persistablePositionMs
+                                lastProgressPersistAtMs = now
+                            }
                         }
 
                         // Only a real transport-state response can represent normal playback completion.
@@ -601,7 +608,7 @@ class DLNACastManager(private val context: Context) {
         currentTitle = videoTitle
         currentVideoPath = videoPath
         lastProgressPersistAtMs = System.currentTimeMillis()
-        pendingInitialResumeTargetMs = if (startPositionMs >= 1_000L) (startPositionMs / 1_000L) * 1_000L else 0L
+        progressGuard.onTrackLoadStarted(startPositionMs)
         stoppedByUser = false
         isLoadingTrack = true
         trackLoadJob = scope.launch(Dispatchers.Main.immediate) {
@@ -659,8 +666,8 @@ class DLNACastManager(private val context: Context) {
         seekGeneration: Long
     ) {
         // Acknowledging Play does not mean that the receiver has started playback.
-        val ready = awaitCastPosition(device, videoUrl, seekGeneration, START_POSITION_READY_TIMEOUT_MS) { it > 0L }
-        if (!ready) return
+        awaitCastPosition(device, videoUrl, seekGeneration, START_POSITION_READY_TIMEOUT_MS) { it > 0L }
+            ?: return
 
         val targetMs = positionMs / 1_000L * 1_000L
         repeat(START_POSITION_SEEK_ATTEMPTS) {
@@ -670,11 +677,11 @@ class DLNACastManager(private val context: Context) {
             }
             if (accepted) {
                 // Macast can echo the Seek target before its player applies it.
-                val confirmed = awaitCastPosition(device, videoUrl, seekGeneration, START_POSITION_CONFIRM_TIMEOUT_MS) {
+                val confirmedPosition = awaitCastPosition(device, videoUrl, seekGeneration, START_POSITION_CONFIRM_TIMEOUT_MS) {
                     it > targetMs && it <= targetMs + START_POSITION_CONFIRM_TIMEOUT_MS
                 }
-                if (confirmed) {
-                    pendingInitialResumeTargetMs = 0L
+                if (confirmedPosition != null) {
+                    progressGuard.onInitialResumeConfirmed(confirmedPosition)
                     return
                 }
             } else {
@@ -689,7 +696,7 @@ class DLNACastManager(private val context: Context) {
         seekGeneration: Long,
         timeoutMs: Long,
         matches: (Long) -> Boolean
-    ): Boolean = withTimeoutOrNull(timeoutMs) {
+    ): Long? = withTimeoutOrNull(timeoutMs) {
         while (manualSeekGeneration == seekGeneration) {
             val response = sendSoapDetailed(device.controlUrl, "GetPositionInfo", "", RECEIVER_POLL_TIMEOUT_MS)
             val body = response.body
@@ -698,12 +705,12 @@ class DLNACastManager(private val context: Context) {
                 (trackUri.isNullOrBlank() || trackUri == "NOT_IMPLEMENTED" || trackUri == videoUrl)
             ) {
                 val position = extractXmlTag(body, "RelTime")?.let(::parseTimeString)
-                if (position != null && matches(position)) return@withTimeoutOrNull true
+                if (position != null && matches(position)) return@withTimeoutOrNull position
             }
             delay(START_POSITION_POLL_INTERVAL_MS)
         }
-        false
-    } ?: false
+        null
+    }
 
     private fun cancelTrackLoad() {
         trackLoadJob?.cancel()
@@ -746,7 +753,6 @@ class DLNACastManager(private val context: Context) {
         val device = connectedDevice ?: return
         val targetTrack = trackLoadJob
         manualSeekGeneration += 1L
-        pendingInitialResumeTargetMs = 0L
         scope.launch {
             seekMutex.withLock {
                 if (targetTrack !== trackLoadJob) return@withLock
@@ -755,6 +761,7 @@ class DLNACastManager(private val context: Context) {
                     val session = chromecastSession ?: return@withLock
                     if (!session.seek(posMs)) return@withLock
                     currentPositionMs = posMs
+                    progressGuard.onManualSeekSucceeded(posMs)
                     if (!wasPlayingBeforeSeek && resumePlaybackIfPaused) {
                         session.play()
                         isPlaying = true
@@ -776,6 +783,7 @@ class DLNACastManager(private val context: Context) {
                 }
 
                 currentPositionMs = posMs
+                progressGuard.onManualSeekSucceeded(posMs)
                 if (!wasPlayingBeforeSeek && !shouldResumePlayback) {
                     // Some renderers resume after a seek even when they were paused.
                     delay(150)
@@ -810,7 +818,7 @@ class DLNACastManager(private val context: Context) {
     fun stopPlayback() {
         persistCurrentCastProgress()
         stoppedByUser = true
-        pendingInitialResumeTargetMs = 0L
+        progressGuard.reset()
         cancelTrackLoad()
         playlist = listOf()
         playlistTitles = listOf()
@@ -852,7 +860,7 @@ class DLNACastManager(private val context: Context) {
      * position reported by the receiver and keep it paused.
      */
     private fun disconnectAfterReceiverLoss() {
-        val castPosition = currentPositionMs.coerceAtLeast(0L)
+        val castPosition = resolveHandoffPositionMs()
         val castTitle = currentTitle
         val castPlaylist = playlist.ifEmpty {
             listOfNotNull(currentVideoPath.takeIf(String::isNotBlank))
@@ -876,10 +884,9 @@ class DLNACastManager(private val context: Context) {
     }
 
     private fun persistCurrentCastProgress() {
-        if (pendingInitialResumeTargetMs > 0L) return
+        val positionMs = progressGuard.persistablePositionMs() ?: return
         val videoPath = currentVideoPath
         val title = currentTitle
-        val positionMs = currentPositionMs
         val duration = durationMs
         if (videoPath.isBlank() || title.isBlank() || duration <= 0L) return
 
@@ -910,7 +917,7 @@ class DLNACastManager(private val context: Context) {
         chromecastSession?.close()
         chromecastSession = null
         lastChromecastPersistedPositionMs = -1L
-        pendingInitialResumeTargetMs = 0L
+        progressGuard.reset()
         isPlaying = false
         connectedDevice = null
         playlist = emptyList()

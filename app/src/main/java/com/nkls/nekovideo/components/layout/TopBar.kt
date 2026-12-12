@@ -159,7 +159,7 @@ fun TopBar(
             onDismiss = { showDisconnectDialog = false },
             onConfirm = {
                 showDisconnectDialog = false
-                val castPosition = castManager.currentPositionMs
+                val castPosition = castManager.resolveHandoffPositionMs()
                 val castTitle = castManager.currentTitle
                 val castPlaylist = castManager.currentPlaylistSnapshot().ifEmpty {
                     listOfNotNull(castManager.currentVideoPath.takeIf { it.isNotBlank() })
@@ -181,7 +181,9 @@ fun TopBar(
                             playWhenReady = false
                         )
                     } else if (localController?.currentMediaItem != null) {
-                        localController.seekTo(castPosition.coerceAtLeast(0L))
+                        if (castPosition > 0L) {
+                            localController.seekTo(castPosition)
+                        }
                         localController.pause()
                     }
                 }

@@ -137,7 +137,10 @@ import com.nkls.nekovideo.components.helpers.LocalNekoTrimVideoStatuses
 import com.nkls.nekovideo.components.helpers.rememberNekoTrimVideoStatuses
 import com.nkls.nekovideo.components.helpers.rememberConnectedNekoTrimClients
 import com.nkls.nekovideo.components.helpers.PinFolderResult
+import com.nkls.nekovideo.components.helpers.ContinueWatchingStore
+import com.nkls.nekovideo.components.helpers.PlaybackDeletionSync
 import com.nkls.nekovideo.components.helpers.PlaylistManager
+import com.nkls.nekovideo.components.player.MediaControllerManager
 import com.nkls.nekovideo.components.helpers.SortRowMessageCenter
 import com.nkls.nekovideo.components.helpers.TagEntity
 import com.nkls.nekovideo.components.helpers.TagScope
@@ -760,6 +763,52 @@ fun MainScreen(
         showPlayerOverlay = false
     }
 
+    fun syncPlaybackAfterItemRemoval(removedPaths: List<String>) {
+        if (removedPaths.isEmpty()) return
+
+        ContinueWatchingStore.get(context)?.let { entry ->
+            if (PlaybackDeletionSync.isAnyPathAffected(entry.videoPath, removedPaths)) {
+                ContinueWatchingStore.clear(context)
+            }
+        }
+        removedPaths.forEach { VideoProgressStore.clearForPathTree(context, it) }
+
+        if (
+            castManager.isConnected &&
+            castManager.currentVideoPath.isNotBlank() &&
+            PlaybackDeletionSync.isAnyPathAffected(castManager.currentVideoPath, removedPaths)
+        ) {
+            castManager.stopPlayback()
+        }
+
+        val currentPlaylist = PlaylistManager.getFullPlaylist()
+        val currentIndex = PlaylistManager.getCurrentIndex()
+        when (val result = PlaybackDeletionSync.reconcilePlaylist(currentPlaylist, currentIndex, removedPaths)) {
+            PlaybackDeletionSync.ReconcileResult.Unchanged -> {
+                val activeUri = MediaControllerManager.getCurrentController()
+                    ?.currentMediaItem?.localConfiguration?.uri?.toString()
+                if (!activeUri.isNullOrBlank() && PlaybackDeletionSync.isAnyPathAffected(activeUri, removedPaths)) {
+                    PlaylistManager.clear()
+                    MediaPlaybackService.stopService(context, persistContinueWatching = false)
+                    showPlayerOverlay = false
+                }
+            }
+            PlaybackDeletionSync.ReconcileResult.StopPlayback -> {
+                PlaylistManager.clear()
+                MediaPlaybackService.stopService(context, persistContinueWatching = false)
+                showPlayerOverlay = false
+            }
+            is PlaybackDeletionSync.ReconcileResult.RemoveQueuedItems -> {
+                PlaylistManager.removeIndices(result.removedIndicesDescending, result.newCurrentIndex)
+                MediaPlaybackService.removePlaylistIndices(
+                    context = context,
+                    removeIndicesDescending = result.removedIndicesDescending,
+                    nextIndex = result.newCurrentIndex
+                )
+            }
+        }
+    }
+
     val currentTheme by themeManager.themeMode.collectAsState()
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
 
@@ -1301,6 +1350,7 @@ fun MainScreen(
                 coroutineScope.launch {
                     if (actionToConfirm == RemovalAction.HIDE) {
                         if (withContext(Dispatchers.IO) { HiddenItemsStore.hide(context, itemsToRemove) }) {
+                            syncPlaybackAfterItemRemoval(itemsToRemove)
                             selectedItems.clear()
                             showFabMenu = false
                             SortRowMessageCenter.showSuccess(context.getString(R.string.removal_hidden_success))
@@ -1399,6 +1449,10 @@ fun MainScreen(
                             }
                         )
                     }
+                    val actuallyDeletedPaths = withContext(Dispatchers.IO) {
+                        itemsToDelete.filter { !File(it).exists() }
+                    }
+                    syncPlaybackAfterItemRemoval(actuallyDeletedPaths)
                     // Check every affected parent after the batch, including partial removals and pinned folders.
                     refreshAffectedPaths(itemsToDelete.mapNotNull { File(it).parent }, itemsToDelete + folderPath)
                 }

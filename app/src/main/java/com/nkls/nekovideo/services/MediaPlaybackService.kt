@@ -40,6 +40,7 @@ import com.nkls.nekovideo.components.helpers.PlaylistNavigator
 import com.nkls.nekovideo.components.helpers.ContinueWatchingStore
 import com.nkls.nekovideo.components.helpers.ContinueWatchingEntry
 import com.nkls.nekovideo.components.helpers.ContinueWatchingTrackPreference
+import com.nkls.nekovideo.components.helpers.PlaybackProgressGuard
 
 @OptIn(UnstableApi::class)
 class MediaPlaybackService : MediaSessionService() {
@@ -129,6 +130,16 @@ class MediaPlaybackService : MediaSessionService() {
             context.startService(intent)
         }
 
+        fun removePlaylistIndices(context: Context, removeIndicesDescending: List<Int>, nextIndex: Int) {
+            if (removeIndicesDescending.isEmpty()) return
+            val intent = Intent(context, MediaPlaybackService::class.java).apply {
+                action = "REMOVE_PLAYLIST_INDICES"
+                putIntegerArrayListExtra("REMOVE_INDICES", ArrayList(removeIndicesDescending))
+                putExtra("NEXT_INDEX", nextIndex)
+            }
+            context.startService(intent)
+        }
+
         fun resumeLocalPlayback(context: Context) {
             val intent = Intent(context, MediaPlaybackService::class.java).apply {
                 action = "RESUME_LOCAL_PLAYBACK"
@@ -213,6 +224,7 @@ class MediaPlaybackService : MediaSessionService() {
     private var pendingSeekIndex: Int? = null
     private var activeSeekIndex: Int? = null
     private var trackedMediaItemUri: String? = null
+    private val playbackProgressGuard = PlaybackProgressGuard()
 
     private fun createConfiguredPlayer(): Player {
         return VlcPlayer(this, HybridDataSourceFactory(this)).apply {
@@ -338,7 +350,16 @@ class MediaPlaybackService : MediaSessionService() {
                     if (controller.uid != applicationInfo.uid || vlcPlayer == null) {
                         return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
                     }
-                    vlcPlayer.setScrubbing(args.getBoolean(EXTRA_SCRUBBING_ACTIVE, false))
+                    val active = args.getBoolean(EXTRA_SCRUBBING_ACTIVE, false)
+                    vlcPlayer.setScrubbing(active)
+                    val currentUri = vlcPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
+                    val activelyPlaying = vlcPlayer.isPlaying ||
+                        (vlcPlayer.playWhenReady && playbackProgressGuard.hasPlayedCurrentItem)
+                    playbackProgressGuard.onScrubStateChanged(
+                        uri = currentUri,
+                        scrubbing = active,
+                        isPlaying = activelyPlaying
+                    )
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 COMMAND_SET_PLAYBACK_MODE -> {
@@ -396,6 +417,9 @@ class MediaPlaybackService : MediaSessionService() {
                 clearSavedProgressForUri(previousUri)
             }
             trackedMediaItemUri = currentUri
+            if (currentUri != previousUri) {
+                playbackProgressGuard.onMediaItemLoaded(currentUri)
+            }
 
             player?.let { currentPlayer ->
                 val currentPlaylistIndex = currentPlayer.currentMediaItemIndex
@@ -421,7 +445,11 @@ class MediaPlaybackService : MediaSessionService() {
 
             if (playbackState == Player.STATE_ENDED) {
                 player?.let { currentPlayer ->
-                    if (currentPlayer.repeatMode != Player.REPEAT_MODE_ONE) {
+                    val currentUri = currentPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
+                    if (
+                        currentPlayer.repeatMode != Player.REPEAT_MODE_ONE &&
+                        playbackProgressGuard.canClearOnPlaybackEnded(currentUri)
+                    ) {
                         clearSavedProgressForCurrentItem(currentPlayer)
                     }
                     handleEndOfPlaylistIfNeeded(currentPlayer)
@@ -445,6 +473,7 @@ class MediaPlaybackService : MediaSessionService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
+                playbackProgressGuard.onPlaybackStarted(player?.currentMediaItem?.localConfiguration?.uri?.toString())
                 scheduleProgressPersistence()
             } else {
                 val currentPlayer = player
@@ -461,6 +490,22 @@ class MediaPlaybackService : MediaSessionService() {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!playWhenReady && player?.playbackState == Player.STATE_BUFFERING) {
                 persistContinueWatchingState()
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                val currentPlayer = player
+                val currentUri = currentPlayer?.currentMediaItem?.localConfiguration?.uri?.toString()
+                val isActivelyPlaying = currentPlayer != null &&
+                    (currentPlayer.isPlaying ||
+                        (currentPlayer.playWhenReady && playbackProgressGuard.hasPlayedCurrentItem)) &&
+                    !playbackProgressGuard.isScrubbing
+                playbackProgressGuard.onSeek(currentUri, isActivelyPlaying = isActivelyPlaying)
             }
         }
 
@@ -627,6 +672,11 @@ class MediaPlaybackService : MediaSessionService() {
                 val nextIndex = intent.getIntExtra("NEXT_INDEX", 0)
                 removePlaylistItem(removeIndex, nextIndex)
             }
+            "REMOVE_PLAYLIST_INDICES" -> {
+                val removeIndices = intent.getIntegerArrayListExtra("REMOVE_INDICES") ?: emptyList()
+                val nextIndex = intent.getIntExtra("NEXT_INDEX", 0)
+                removePlaylistIndices(removeIndices, nextIndex)
+            }
             "REFRESH_PLAYER" -> {
                 refreshPlayerWithCurrentState()
             }
@@ -645,6 +695,7 @@ class MediaPlaybackService : MediaSessionService() {
                 if (intent.getBooleanExtra("PERSIST_CONTINUE_WATCHING", true)) {
                     persistContinueWatchingState()
                 }
+                playbackProgressGuard.reset()
                 ContinueWatchingStore.setPlaybackActive(false)
                 PlaylistManager.clear()
                 player?.run {
@@ -673,7 +724,11 @@ class MediaPlaybackService : MediaSessionService() {
                 scheduleCurrentPlaybackProcessing()
             }
             ACTION_PERSIST_CONTINUE_WATCHING -> {
-                persistContinueWatchingState()
+                if (player?.currentMediaItem == null) {
+                    stopSelf()
+                } else {
+                    persistContinueWatchingState()
+                }
             }
             ACTION_PAUSE_FOR_BACKGROUND -> {
                 persistContinueWatchingState()
@@ -768,6 +823,7 @@ class MediaPlaybackService : MediaSessionService() {
             )
             PlaylistPlaybackOrder.apply(this, PlaybackModeSettings.get(this@MediaPlaybackService))
             trackedMediaItemUri = currentMediaItem?.localConfiguration?.uri?.toString()
+            playbackProgressGuard.onMediaItemLoaded(trackedMediaItemUri, initialPositionMs)
             prepare()
             this.playWhenReady = playWhenReady
         }
@@ -804,6 +860,7 @@ class MediaPlaybackService : MediaSessionService() {
             if (playlist.isEmpty()) {
                 pause()
                 clearMediaItems()
+                playbackProgressGuard.reset()
                 ContinueWatchingStore.setPlaybackActive(false)
                 isUpdatingMetadata = false
                 return
@@ -815,6 +872,8 @@ class MediaPlaybackService : MediaSessionService() {
                 nextIndex,
                 0L
             )
+            trackedMediaItemUri = currentMediaItem?.localConfiguration?.uri?.toString()
+            playbackProgressGuard.onMediaItemLoaded(trackedMediaItemUri, 0L)
             prepare()
             playWhenReady = true
         }
@@ -1030,8 +1089,46 @@ class MediaPlaybackService : MediaSessionService() {
             if (currentPlayer.mediaItemCount == 0) {
                 pendingSeekIndex = null
                 activeSeekIndex = null
-                persistContinueWatchingState()
+                playbackProgressGuard.reset()
                 ContinueWatchingStore.setPlaybackActive(false)
+                PlaylistManager.clear()
+                trackedMediaItemUri = null
+                currentPlayer.pause()
+                currentPlayer.stop()
+                sendBroadcast(Intent("PLAYER_CLOSED"))
+                stopSelf()
+                return
+            }
+
+            val targetIndex = nextIndex.coerceIn(0, currentPlayer.mediaItemCount - 1)
+            PlaylistManager.syncLoadedWindow(targetIndex)
+        }
+    }
+
+    private fun removePlaylistIndices(removeIndices: List<Int>, nextIndex: Int) {
+        player?.let { currentPlayer ->
+            var removedAny = false
+            removeIndices
+                .distinct()
+                .sortedDescending()
+                .forEach { removeIndex ->
+                    if (removeIndex in 0 until currentPlayer.mediaItemCount) {
+                        currentPlayer.removeMediaItem(removeIndex)
+                        removedAny = true
+                    }
+                }
+            if (!removedAny) return
+
+            if (currentPlayer.mediaItemCount == 0) {
+                pendingSeekIndex = null
+                activeSeekIndex = null
+                playbackProgressGuard.reset()
+                ContinueWatchingStore.setPlaybackActive(false)
+                PlaylistManager.clear()
+                trackedMediaItemUri = null
+                currentPlayer.pause()
+                currentPlayer.stop()
+                sendBroadcast(Intent("PLAYER_CLOSED"))
                 stopSelf()
                 return
             }
@@ -1074,6 +1171,7 @@ class MediaPlaybackService : MediaSessionService() {
         val currentPlayer = player
         if (currentPlayer == null || !currentPlayer.isPlaying) {
             // App removido dos recentes com vídeo pausado → limpa playlist e para o serviço
+            playbackProgressGuard.reset()
             PlaylistManager.clear()
             currentPlayer?.run {
                 pause()
@@ -1090,6 +1188,7 @@ class MediaPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         persistContinueWatchingState()
+        playbackProgressGuard.reset()
         ContinueWatchingStore.setPlaybackActive(false)
         cancelProgressPersistence()
         cancelSleepTimer()
@@ -1155,6 +1254,10 @@ class MediaPlaybackService : MediaSessionService() {
         val currentItem = currentPlayer.currentMediaItem ?: return
         val currentUri = currentItem.localConfiguration?.uri?.toString() ?: return
         val currentPosition = currentPlayer.currentPosition
+        val existingSavedPositionMs = VideoProgressStore.get(this, currentUri)?.positionMs ?: 0L
+        if (!playbackProgressGuard.canPersist(currentUri, currentPosition, existingSavedPositionMs)) {
+            return
+        }
         val duration = currentPlayer.duration.takeIf { it > 0 } ?: 0L
         val title = currentItem.mediaMetadata.title?.toString()
             ?: File(

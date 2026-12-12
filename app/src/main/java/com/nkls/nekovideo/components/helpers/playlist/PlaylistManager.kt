@@ -145,6 +145,26 @@ object PlaylistManager {
         }
     }
 
+    fun removeIndices(indicesDescending: List<Int>, newCurrentIndex: Int) {
+        if (fullPlaylist.isEmpty() || indicesDescending.isEmpty()) return
+
+        val removed = indicesDescending
+            .distinct()
+            .sortedDescending()
+            .filter { it in fullPlaylist.indices }
+        if (removed.isEmpty()) return
+
+        removed.forEach { fullPlaylist.removeAt(it) }
+
+        if (fullPlaylist.isEmpty()) {
+            clear()
+            return
+        }
+
+        currentIndex = newCurrentIndex.coerceIn(0, fullPlaylist.lastIndex)
+        requestedIndex = currentIndex
+    }
+
     fun getTotalSize(): Int = fullPlaylist.size
 
     fun getCurrentIndex(): Int = currentIndex

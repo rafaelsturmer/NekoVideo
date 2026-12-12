@@ -86,6 +86,29 @@ object VideoProgressStore {
         bumpChangeVersion()
     }
 
+    fun clearForPathTree(context: Context, removedPath: String) {
+        val normalizedTarget = normalizePath(removedPath).trimEnd('/')
+        if (normalizedTarget.isBlank()) return
+
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val keysToRemove = prefs.all.keys.filter { key ->
+            val storedPath = when {
+                key.startsWith(KEY_POSITION_PREFIX) -> key.removePrefix(KEY_POSITION_PREFIX)
+                key.startsWith(KEY_DURATION_PREFIX) -> key.removePrefix(KEY_DURATION_PREFIX)
+                key.startsWith(KEY_TITLE_PREFIX) -> key.removePrefix(KEY_TITLE_PREFIX)
+                else -> null
+            }?.trimEnd('/') ?: return@filter false
+            storedPath == normalizedTarget || storedPath.startsWith("$normalizedTarget/")
+        }
+        if (keysToRemove.isEmpty()) return
+
+        prefs.edit().apply {
+            keysToRemove.forEach(::remove)
+        }.apply()
+
+        bumpChangeVersion()
+    }
+
     fun clearAll(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
