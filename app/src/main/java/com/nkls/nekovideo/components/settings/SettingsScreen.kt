@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.ChevronRight
@@ -394,8 +395,10 @@ fun PlaybackSettingsScreen() {
     var backgroundPlayback by remember { mutableStateOf(prefs.getBoolean("background_playback", true)) }
     var autoPiP by remember { mutableStateOf(prefs.getBoolean("auto_pip", true)) }
     var doubleTapSeek by remember { mutableIntStateOf(prefs.getInt("double_tap_seek", 10)) }
+    var centerDoubleTapPlayPause by remember { mutableStateOf(prefs.getBoolean("double_tap_center_play_pause", true)) }
     var dragSeekEnabled by remember { mutableStateOf(prefs.getBoolean("drag_seek_enabled", true)) }
     var volumeBrightnessGesturesEnabled by remember { mutableStateOf(prefs.getBoolean("volume_brightness_gestures_enabled", true)) }
+    var volumeBoostEnabled by remember { mutableStateOf(prefs.getBoolean("volume_boost_enabled", true)) }
     var continueWatchingEnabled by remember {
         mutableStateOf(ContinueWatchingSettings.isEnabled(context))
     }
@@ -441,6 +444,16 @@ fun PlaybackSettingsScreen() {
             }
         ),
         PlaybackSettingItem.Switch(
+            icon = Icons.Default.PlayArrow,
+            titleRes = R.string.playback_double_tap_center_play_pause,
+            subtitleRes = R.string.playback_double_tap_center_play_pause_desc,
+            checked = centerDoubleTapPlayPause,
+            onCheckedChange = {
+                centerDoubleTapPlayPause = it
+                prefs.edit { putBoolean("double_tap_center_play_pause", it) }
+            }
+        ),
+        PlaybackSettingItem.Switch(
             icon = Icons.Default.SkipNext,
             titleRes = R.string.playback_drag_seek,
             subtitleRes = R.string.playback_drag_seek_desc,
@@ -458,6 +471,16 @@ fun PlaybackSettingsScreen() {
             onCheckedChange = {
                 volumeBrightnessGesturesEnabled = it
                 prefs.edit { putBoolean("volume_brightness_gestures_enabled", it) }
+            }
+        ),
+        PlaybackSettingItem.Switch(
+            icon = Icons.AutoMirrored.Filled.VolumeUp,
+            titleRes = R.string.playback_volume_boost,
+            subtitleRes = R.string.playback_volume_boost_desc,
+            checked = volumeBoostEnabled,
+            onCheckedChange = {
+                volumeBoostEnabled = it
+                prefs.edit { putBoolean("volume_boost_enabled", it) }
             }
         ),
         PlaybackSettingItem.Section(R.string.playback_continue_watching),
@@ -2292,17 +2315,6 @@ object SettingsManager {
             .edit { putString("player_rotation_mode", mode.name) }
     }
 
-    fun getSubtitleSizeLevel(context: Context): Int {
-        return context.getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE)
-            .getInt("subtitle_size_level", 1)
-            .coerceIn(0, 2)
-    }
-
-    fun setSubtitleSizeLevel(context: Context, level: Int) {
-        context.getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE)
-            .edit { putInt("subtitle_size_level", level.coerceIn(0, 2)) }
-    }
-
     fun getDoubleTapSeek(context: Context): Int {
         return context.getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE)
             .getInt("double_tap_seek", 10)
@@ -2316,6 +2328,16 @@ object SettingsManager {
     fun areVolumeBrightnessGesturesEnabled(context: Context): Boolean {
         return context.getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE)
             .getBoolean("volume_brightness_gestures_enabled", true)
+    }
+
+    fun isVolumeBoostEnabled(context: Context): Boolean {
+        return context.getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE)
+            .getBoolean("volume_boost_enabled", true)
+    }
+
+    fun isCenterDoubleTapPlayPauseEnabled(context: Context): Boolean {
+        return context.getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE)
+            .getBoolean("double_tap_center_play_pause", true)
     }
 
     fun getPlaybackSpeed(context: Context): Float {

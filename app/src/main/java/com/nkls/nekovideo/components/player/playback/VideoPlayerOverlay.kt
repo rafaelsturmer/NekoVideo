@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.view.LayoutInflater
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -18,7 +19,6 @@ import android.os.Bundle
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
-import android.util.TypedValue
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -28,10 +28,12 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
@@ -45,9 +47,13 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,24 +72,27 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -92,19 +101,16 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
-import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
-import androidx.media3.ui.SubtitleView
-import com.google.common.util.concurrent.MoreExecutors
 import com.nkls.nekovideo.MainActivity
 import com.nkls.nekovideo.MediaPlaybackService
 import com.nkls.nekovideo.components.AppBottomSheet
@@ -124,6 +130,11 @@ import com.nkls.nekovideo.components.helpers.TagScope
 import com.nkls.nekovideo.components.helpers.VideoTagStore
 import com.nkls.nekovideo.components.player.PlayerUtils.findActivity
 import com.nkls.nekovideo.components.settings.SettingsManager
+import com.nkls.nekovideo.components.player.playback.DoubleTapAction
+import com.nkls.nekovideo.components.player.playback.computeVolumeGestureTarget
+import com.nkls.nekovideo.components.player.playback.reportVideoSurfaceSize
+import com.nkls.nekovideo.components.player.playback.ExternalSubtitleFormat
+import com.nkls.nekovideo.components.player.playback.resolveDoubleTapAction
 import com.nkls.nekovideo.services.FolderVideoScanner
 import android.widget.Toast
 import com.nkls.nekovideo.R
@@ -165,14 +176,6 @@ private fun Format.toPreferredTrack(): PreferredTrack {
     )
 }
 
-private fun subtitleSizeSp(level: Int): Float {
-    return when (level.coerceIn(0, 2)) {
-        0 -> 18f
-        2 -> 30f
-        else -> 24f
-    }
-}
-
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @SuppressLint("OpaqueUnitKey")
@@ -194,9 +197,10 @@ fun VideoPlayerOverlay(
     val activity = lifecycleOwner as? ComponentActivity
     val dragSeekEnabled = SettingsManager.isDragSeekEnabled(context)
     val volumeBrightnessGesturesEnabled = SettingsManager.areVolumeBrightnessGesturesEnabled(context)
+    val volumeBoostEnabled = SettingsManager.isVolumeBoostEnabled(context)
+    val centerDoubleTapPlayPauseEnabled = SettingsManager.isCenterDoubleTapPlayPauseEnabled(context)
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
-    var hasRefreshed by remember { mutableStateOf(false) }
     var overlayActuallyVisible by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showVideoTagsDialog by remember { mutableStateOf(false) }
@@ -231,6 +235,11 @@ fun VideoPlayerOverlay(
     // ✅ Observar estado de PIP da MainActivity (usando State para reatividade)
     val mainActivity = activity as? MainActivity
     val isInPiPMode by mainActivity?.isInPiPModeState ?: remember { mutableStateOf(false) }
+    val isTransitioningToPiP by mainActivity?.isTransitioningToPiPState ?: remember { mutableStateOf(false) }
+    val hideControlsForPiP = isInPiPMode || isTransitioningToPiP
+    var isControlsLocked by remember { mutableStateOf(false) }
+    var lockedUnlockPromptVisible by remember { mutableStateOf(false) }
+    var audioBoostPercent by remember { mutableIntStateOf(100) }
     var autoPiPEnabled by remember {
         mutableStateOf(
             context.getSharedPreferences("nekovideo_settings", Context.MODE_PRIVATE)
@@ -275,6 +284,7 @@ fun VideoPlayerOverlay(
     var lastPlaybackProgressPosition by remember { mutableStateOf(0L) }
     var showBlockingBufferingUi by remember { mutableStateOf(false) }
     var hasRenderedFirstFrame by remember { mutableStateOf(false) }
+    var showFirstFrameProgress by remember { mutableStateOf(false) }
     var sleepTimerActive by remember { mutableStateOf(false) }
     var sleepTimerEndAtMs by remember { mutableStateOf(0L) }
 
@@ -369,10 +379,56 @@ fun VideoPlayerOverlay(
         doubleTapTargetPositionMs = null
     }
 
-    // ✅ Esconder controles e resetar zoom quando entrar no PIP
-    LaunchedEffect(isInPiPMode) {
-        if (isInPiPMode) {
+    LaunchedEffect(isVisible) {
+        if (!isVisible) {
+            isControlsLocked = false
+            lockedUnlockPromptVisible = false
+            audioBoostPercent = 100
+        }
+    }
+
+    LaunchedEffect(volumeBoostEnabled) {
+        if (!volumeBoostEnabled) {
+            audioBoostPercent = 100
+        }
+    }
+
+    LaunchedEffect(isControlsLocked, lockedUnlockPromptVisible) {
+        if (isControlsLocked && lockedUnlockPromptVisible) {
+            delay(2500L)
+            lockedUnlockPromptVisible = false
+        }
+    }
+
+    fun applyAudioBoostToController(controller: MediaController?, percent: Int) {
+        if (controller == null) return
+        val clamped = percent.coerceIn(100, 200)
+        val command = SessionCommand(MediaPlaybackService.COMMAND_SET_AUDIO_BOOST, Bundle.EMPTY)
+        if (controller.availableSessionCommands.contains(command)) {
+            controller.sendCustomCommand(
+                command,
+                Bundle().apply {
+                    putInt(MediaPlaybackService.EXTRA_AUDIO_BOOST_PERCENT, clamped)
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(mediaController, audioBoostPercent, volumeBoostEnabled) {
+        val effectivePercent = if (volumeBoostEnabled) audioBoostPercent else 100
+        applyAudioBoostToController(mediaController, effectivePercent)
+    }
+
+    // Esconder controles imediatamente ao iniciar transição/entrar em PiP e resetar zoom no PiP
+    LaunchedEffect(hideControlsForPiP, isInPiPMode) {
+        if (hideControlsForPiP) {
             controlsVisible = false
+            lockedUnlockPromptVisible = false
+            seekIndicator = null
+            volumeIndicator = null
+            brightnessIndicator = null
+        }
+        if (isInPiPMode) {
             resetVideoZoom()
         }
     }
@@ -459,42 +515,12 @@ fun VideoPlayerOverlay(
     var isExternalSubtitleSelected by remember { mutableStateOf(false) }
     var appliedExternalSubtitleUri by remember { mutableStateOf<String?>(null) }
     var externalSubtitleVideoUri by remember { mutableStateOf<String?>(null) }
-    var subtitleSizeLevel by remember { mutableIntStateOf(1) }
 
     // PlayerView sem controles nativos
 
     val playerView = remember {
-        PlayerView(context).apply {
-            useController = false
-            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-
-            subtitleView?.apply {
-                setViewType(SubtitleView.VIEW_TYPE_CANVAS)
-
-                setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSizeSp(subtitleSizeLevel))
-
-                // Remove estilos e tamanhos embutidos para ter controle total
-                setApplyEmbeddedStyles(false)
-                setApplyEmbeddedFontSizes(false)
-
-                // Ajusta padding inferior (opcional)
-                setBottomPaddingFraction(0.08f)
-            }
-
-            // Ajuste leve da largura das cues sem sobrescrever o posicionamento padrão.
-            player?.addListener(object : Player.Listener {
-                override fun onCues(cues: MutableList<Cue>) {
-                    val adjustedCues = cues.map { cue ->
-                        cue.buildUpon()
-                            // Aumenta largura para 95% da tela
-                            .setSize(0.95f)
-                            .build()
-                    }
-                    subtitleView?.setCues(adjustedCues)
-                }
-            })
-        }
+        // Use the Compose view's own texture so its size and position follow the overlay.
+        LayoutInflater.from(context).inflate(R.layout.view_vlc_player, null) as PlayerView
     }
 
     fun applyRotation(videoSize: VideoSize? = null) {
@@ -509,6 +535,13 @@ fun VideoPlayerOverlay(
             return
         }
 
+        if (isControlsLocked) {
+            if (localActivity.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_LOCKED) {
+                localActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            }
+            return
+        }
+
         val targetOrientation = when (rotationMode) {
             RotationMode.SENSOR -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
             RotationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -516,7 +549,7 @@ fun VideoPlayerOverlay(
             RotationMode.VIDEO -> {
                 if (videoSize != null && videoSize.width > 0 && videoSize.height > 0) {
                     // VideoSize válido - calcular orientação
-                    if (videoSize.width > videoSize.height) {
+                    if (videoSize.width * videoSize.pixelWidthHeightRatio > videoSize.height) {
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     } else {
                         ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -544,6 +577,13 @@ fun VideoPlayerOverlay(
 
     fun usableVideoSize(videoSize: VideoSize?): VideoSize? = videoSize?.takeIf {
         it.width > 0 && it.height > 0
+    }
+
+    LaunchedEffect(isVisible, isControlsLocked, rotationControlEnabled, isCasting) {
+        if (!isVisible) return@LaunchedEffect
+        applyRotationForCurrentMode(
+            usableVideoSize(mediaController?.videoSize) ?: lastKnownVideoSize
+        )
     }
 
     fun currentMediaUri(controller: MediaController): String? {
@@ -599,6 +639,7 @@ fun VideoPlayerOverlay(
 
     fun shouldGatePlaybackForRotation(controller: MediaController): Boolean {
         return overlayActuallyVisible &&
+            !isControlsLocked &&
             rotationMode == RotationMode.VIDEO &&
             rotationControlEnabled &&
             !isCasting &&
@@ -716,16 +757,6 @@ fun VideoPlayerOverlay(
         }
     }
 
-    fun subtitleMimeType(uri: Uri, displayName: String?): String? {
-        val source = (displayName ?: uri.lastPathSegment).orEmpty().lowercase()
-        return when {
-            source.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
-            source.endsWith(".vtt") -> MimeTypes.TEXT_VTT
-            source.endsWith(".ssa") || source.endsWith(".ass") -> MimeTypes.TEXT_SSA
-            else -> null
-        }
-    }
-
     fun applyExternalSubtitle(controller: MediaController, subtitleUri: Uri, displayName: String?): Boolean {
         val currentIndex = controller.currentMediaItemIndex
         val currentItemUri = controller.currentMediaItem?.localConfiguration?.uri?.toString()
@@ -733,8 +764,7 @@ fun VideoPlayerOverlay(
             return false
         }
 
-        val mimeType = subtitleMimeType(subtitleUri, displayName)
-        if (mimeType == null) {
+        if (ExternalSubtitleFormat.fromFile(subtitleUri, displayName) == null) {
             return false
         }
 
@@ -947,7 +977,6 @@ fun VideoPlayerOverlay(
 
     fun setupController(controller: MediaController) {
         mediaController = controller
-        playerView.player = controller
         usableVideoSize(controller.videoSize)?.let { lastKnownVideoSize = it }
         currentPlaybackState = controller.playbackState
         hasLoadedVideo = controller.currentMediaItem != null
@@ -972,17 +1001,6 @@ fun VideoPlayerOverlay(
         checkAvailableTracks(controller)
         syncExternalSubtitleWithCurrentItem(controller)
 
-    }
-
-    LaunchedEffect(Unit) {
-        subtitleSizeLevel = SettingsManager.getSubtitleSizeLevel(context)
-    }
-
-    LaunchedEffect(subtitleSizeLevel) {
-        playerView.subtitleView?.setFixedTextSize(
-            TypedValue.COMPLEX_UNIT_SP,
-            subtitleSizeSp(subtitleSizeLevel)
-        )
     }
 
     fun getTagScopeForPath(videoPath: String): TagScope {
@@ -1067,7 +1085,6 @@ fun VideoPlayerOverlay(
             showMissingVideoDialog = false
             missingVideoTitle = ""
             if (playbackSourceErrorUri != mediaUri) playbackSourceErrorUri = null
-            hasRenderedFirstFrame = false
         }
 
         if (currentPlaybackState == Player.STATE_READY) {
@@ -1219,38 +1236,53 @@ fun VideoPlayerOverlay(
         }
     }
 
-    // Efeito para atualizar posição do vídeo
-    LaunchedEffect(mediaController, isSeekingActive, isCasting) {
-        if (mediaController != null && !isSeekingActive && !isCasting) {
-            while (overlayActuallyVisible) {
-                val playbackState = mediaController!!.playbackState
-                val newPosition = mediaController!!.currentPosition
-                val now = System.currentTimeMillis()
+    // Efeito para atualizar posição do vídeo somente quando os controles estiverem visíveis ou em buffering
+    LaunchedEffect(
+        mediaController,
+        overlayActuallyVisible,
+        controlsVisible,
+        hideControlsForPiP,
+        currentPlaybackState,
+        isSeekingActive,
+        isCasting
+    ) {
+        val controller = mediaController ?: return@LaunchedEffect
+        if (!overlayActuallyVisible || isSeekingActive || isCasting) return@LaunchedEffect
 
-                currentPlaybackState = playbackState
-                hasLoadedVideo = mediaController!!.currentMediaItem != null
-                if (doubleTapTargetPositionMs == null) {
-                    currentPosition = newPosition
-                }
-                duration = mediaController!!.duration.takeIf { it > 0 } ?: 0L
-                isPlaying = mediaController!!.isPlaying
+        fun syncControllerSnapshot(): Int {
+            val playbackState = controller.playbackState
+            val newPosition = controller.currentPosition
+            val now = System.currentTimeMillis()
 
-                if (playbackState != Player.STATE_BUFFERING || isSeekingActive) {
+            currentPlaybackState = playbackState
+            hasLoadedVideo = controller.currentMediaItem != null
+            if (doubleTapTargetPositionMs == null) {
+                currentPosition = newPosition
+            }
+            duration = controller.duration.takeIf { it > 0 } ?: 0L
+            isPlaying = controller.isPlaying
+
+            if (playbackState != Player.STATE_BUFFERING || isSeekingActive) {
+                lastPlaybackProgressAtMs = now
+                lastPlaybackProgressPosition = newPosition
+                showBlockingBufferingUi = false
+            } else {
+                if (newPosition > lastPlaybackProgressPosition + BUFFERING_PROGRESS_EPSILON_MS) {
                     lastPlaybackProgressAtMs = now
                     lastPlaybackProgressPosition = newPosition
                     showBlockingBufferingUi = false
                 } else {
-                    if (newPosition > lastPlaybackProgressPosition + BUFFERING_PROGRESS_EPSILON_MS) {
-                        lastPlaybackProgressAtMs = now
-                        lastPlaybackProgressPosition = newPosition
-                        showBlockingBufferingUi = false
-                    } else {
-                        showBlockingBufferingUi = !hasRenderedFirstFrame && now - lastPlaybackProgressAtMs >= BUFFERING_UI_STALL_TIMEOUT_MS
-                    }
+                    showBlockingBufferingUi = !hasRenderedFirstFrame && now - lastPlaybackProgressAtMs >= BUFFERING_UI_STALL_TIMEOUT_MS
                 }
-
-                delay(100)
             }
+            return playbackState
+        }
+
+        var playbackState = syncControllerSnapshot()
+        val shouldPollControls = controlsVisible && !hideControlsForPiP
+        while (overlayActuallyVisible && (shouldPollControls || playbackState == Player.STATE_BUFFERING)) {
+            delay(if (playbackState == Player.STATE_BUFFERING) 100L else 200L)
+            playbackState = syncControllerSnapshot()
         }
     }
 
@@ -1420,15 +1452,10 @@ fun VideoPlayerOverlay(
             selectedAudioTrack = selectedAudioTrack,
             selectedExternalSubtitleName = selectedExternalSubtitleName,
             isExternalSubtitleSelected = isExternalSubtitleSelected,
-            subtitleSizeLevel = subtitleSizeLevel,
             onSubtitleSelected = { groupIndex, trackIndex ->
                 selectSubtitleTrack(groupIndex, trackIndex)
             },
             onExternalSubtitleClick = onExternalSubtitleClick,
-            onSubtitleSizeLevelChanged = { newLevel ->
-                subtitleSizeLevel = newLevel
-                SettingsManager.setSubtitleSizeLevel(context, newLevel)
-            },
             onSubtitlesDisabled = { disableSubtitles() },
             onAudioSelected = { groupIndex, trackIndex ->
                 selectAudioTrack(groupIndex, trackIndex)
@@ -1511,69 +1538,8 @@ fun VideoPlayerOverlay(
         syncExternalSubtitleWithCurrentItem(controller)
     }
 
-    // Controlar overlay (mesmo código)
-    LaunchedEffect(isVisible) {
-        if (isVisible && !hasRefreshed) {
-            hasRefreshed = true
-            overlayActuallyVisible = true
-
-            // Primeiro, tenta conectar ao MediaController existente
-            val sessionToken = SessionToken(context, ComponentName(context, MediaPlaybackService::class.java))
-            val controllerFuture = MediaController.Builder(context, sessionToken).buildAsync()
-
-            controllerFuture.addListener({
-                try {
-                    val newController = controllerFuture.get()
-
-                    // Verifica se o controller está funcionando e tem mídia
-                    val needsRefresh = when {
-                        newController.mediaItemCount == 0 -> {
-                            true
-                        }
-                        newController.playbackState == Player.STATE_IDLE -> {
-                            true
-                        }
-                        else -> {
-                            false
-                        }
-                    }
-
-                    if (needsRefresh) {
-                        if (castManager.isConnected) {
-                            setupController(newController)
-                        } else {
-                            // Só faz refresh se realmente precisar
-                            MediaPlaybackService.refreshPlayer(context)
-
-                            // Usa corrotina para o delay e reconexão
-                            coroutineScope.launch {
-                                delay(800)
-
-                                // Reconecta após o refresh
-                                val refreshedControllerFuture = MediaController.Builder(context, sessionToken).buildAsync()
-                                refreshedControllerFuture.addListener({
-                                    try {
-                                        val refreshedController = refreshedControllerFuture.get()
-                                        setupController(refreshedController)
-                                    } catch (e: Exception) {
-                                        Log.e("VideoPlayer", "Erro ao conectar controller após refresh", e)
-                                    }
-                                }, MoreExecutors.directExecutor())
-                            }
-                        }
-                    } else {
-                        // Player está funcionando, só conecta normalmente
-                        setupController(newController)
-                    }
-
-                } catch (e: Exception) {
-                    Log.e("VideoPlayer", "Erro ao conectar controller inicial", e)
-                }
-            }, MoreExecutors.directExecutor())
-
-        } else if (!isVisible) {
-            playerView.player = null
-            hasRefreshed = false
+    DisposableEffect(isVisible, context, playerView) {
+        if (!isVisible) {
             overlayActuallyVisible = false
             isWaitingForRotationGate = false
             resumeAfterRotationGate = false
@@ -1581,6 +1547,40 @@ fun VideoPlayerOverlay(
             hasLoadedVideo = false
             hasRenderedFirstFrame = false
             controlsVisible = false
+            onDispose { }
+        } else {
+            overlayActuallyVisible = true
+            val appContext = context.applicationContext
+            val token = SessionToken(appContext, ComponentName(appContext, MediaPlaybackService::class.java))
+            val future = MediaController.Builder(appContext, token).buildAsync()
+            var disposed = false
+            future.addListener({
+                if (!disposed) {
+                    runCatching { future.get() }.onSuccess { controller ->
+                        setupController(controller)
+                        if (!castManager.isConnected && controller.mediaItemCount > 0 &&
+                            controller.playbackState == Player.STATE_IDLE && controller.playerError == null
+                        ) {
+                            controller.prepare()
+                        }
+                    }.onFailure { Log.e("VideoPlayer", "Could not connect to playback", it) }
+                }
+            }, ContextCompat.getMainExecutor(appContext))
+            onDispose {
+                disposed = true
+                playerView.player = null
+                mediaController = null
+                MediaController.releaseFuture(future)
+            }
+        }
+    }
+
+    LaunchedEffect(overlayActuallyVisible, hasLoadedVideo, hasRenderedFirstFrame, isCasting) {
+        showFirstFrameProgress = false
+        if (overlayActuallyVisible && hasLoadedVideo && !hasRenderedFirstFrame && !isCasting) {
+            delay(180)
+            showFirstFrameProgress = currentPlaybackState == Player.STATE_BUFFERING ||
+                mediaController?.currentTracks?.containsType(C.TRACK_TYPE_VIDEO) == true
         }
     }
 
@@ -1591,6 +1591,10 @@ fun VideoPlayerOverlay(
 
         if (overlayActuallyVisible && controller != null) {
             listener = object : Player.Listener {
+                override fun onSurfaceSizeChanged(width: Int, height: Int) {
+                    controller.reportVideoSurfaceSize(width, height)
+                }
+
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (!overlayActuallyVisible) return
                     usableVideoSize(videoSize)?.let { lastKnownVideoSize = it }
@@ -1652,8 +1656,19 @@ fun VideoPlayerOverlay(
                     // Isso evita duplicação de chamadas e dessincronização
                 }
 
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    if (!overlayActuallyVisible) return
+                    duration = controller.duration.takeIf { it > 0 } ?: 0L
+                    hasLoadedVideo = controller.currentMediaItem != null
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     currentPlaybackState = playbackState
+                    duration = controller.duration.takeIf { it > 0 } ?: 0L
+                    if (doubleTapTargetPositionMs == null) {
+                        currentPosition = controller.currentPosition.coerceAtLeast(0L)
+                    }
+                    isPlaying = controller.isPlaying
                     if (playbackState == Player.STATE_READY) {
                         hasLoadedVideo = controller.currentMediaItem != null
                         finishRotationGateIfReady(controller)
@@ -1709,10 +1724,13 @@ fun VideoPlayerOverlay(
             }
 
             controller.addListener(listener)
+            playerView.player = controller
+            val surfaceSize = controller.surfaceSize
+            listener.onSurfaceSizeChanged(surfaceSize.width, surfaceSize.height)
             controller.playerError?.let(listener::onPlayerError)
 
             // Apply rotation immediately — onVideoSizeChanged may have fired before
-            // this listener was registered (race between recomposition and ExoPlayer decode)
+            // this listener was registered.
             beginRotationGateIfNeeded(controller)
         }
 
@@ -1880,6 +1898,14 @@ fun VideoPlayerOverlay(
 
     val currentDragSeekEnabled by rememberUpdatedState(dragSeekEnabled)
     val currentVolumeBrightnessGesturesEnabled by rememberUpdatedState(volumeBrightnessGesturesEnabled)
+    val currentVolumeBoostEnabled by rememberUpdatedState(volumeBoostEnabled)
+    val currentCenterDoubleTapPlayPauseEnabled by rememberUpdatedState(centerDoubleTapPlayPauseEnabled)
+    val currentIsControlsLocked by rememberUpdatedState(isControlsLocked)
+    val currentHideControlsForPiP by rememberUpdatedState(hideControlsForPiP)
+
+    BackHandler(enabled = isVisible && isControlsLocked && !hideControlsForPiP) {
+        lockedUnlockPromptVisible = !lockedUnlockPromptVisible
+    }
 
     // Overlay animado com gestos SIMPLIFICADOS (só double tap para seek)
     AnimatedVisibility(
@@ -1897,15 +1923,22 @@ fun VideoPlayerOverlay(
                             val down = awaitFirstDown(requireUnconsumed = true)
                             if (isCasting) {
                                 var lastPosition = down.position
+                                var pointerReleasedCleanly = false
                                 do {
                                     val event = awaitPointerEvent()
-                                    event.changes.firstOrNull { it.id == down.id }?.let {
+                                    val tracked = event.changes.firstOrNull { it.id == down.id }
+                                    tracked?.let {
                                         lastPosition = it.position
+                                        if (!it.pressed && it.changedToUp() && !it.isConsumed) {
+                                            pointerReleasedCleanly = true
+                                        }
                                     }
                                     event.changes.forEach { it.consume() }
                                 } while (event.changes.any { it.pressed })
 
-                                val isTap = abs(lastPosition.x - down.position.x) <= 32.dp.toPx() &&
+                                val isTap = pointerReleasedCleanly &&
+                                    !currentHideControlsForPiP &&
+                                    abs(lastPosition.x - down.position.x) <= 32.dp.toPx() &&
                                     abs(lastPosition.y - down.position.y) <= 32.dp.toPx()
                                 if (isTap) {
                                     val currentTime = System.currentTimeMillis()
@@ -1920,48 +1953,62 @@ fun VideoPlayerOverlay(
                                         lastCastDoubleTapTargetMs = castManager.currentPositionMs
                                         controlsVisible = !controlsVisible
                                         if (controlsVisible) resetUITimer()
-                                    } else if (!isPlaying) {
-                                        // Pular com dois toques em um Cast pausado é inconsistente entre receptores.
-                                        // Mantém os controles visíveis e não envia seek nesse estado.
-                                        controlsVisible = true
-                                        resetUITimer()
-                                        accumulatedDoubleTapSeek = 0L
-                                        lastDoubleTapSeekForward = null
                                     } else {
-                                        controlsVisible = false
-                                        val seekStepMs = SettingsManager.getDoubleTapSeek(context) * 1000L
-                                        val isForwardSeek = down.position.x >= size.width / 2f
-                                        accumulatedDoubleTapSeek = if (lastDoubleTapSeekForward == isForwardSeek) {
-                                            accumulatedDoubleTapSeek + seekStepMs
-                                        } else {
-                                            seekStepMs
-                                        }
-                                        lastDoubleTapSeekForward = isForwardSeek
-
-                                        val currentPositionMs = if (isContinuingTapSequence && tapCount > 1) {
-                                            lastCastDoubleTapTargetMs
-                                        } else {
-                                            castManager.currentPositionMs
-                                        }
-                                        val unclampedPositionMs = if (isForwardSeek) {
-                                            currentPositionMs + seekStepMs
-                                        } else {
-                                            currentPositionMs - seekStepMs
-                                        }
-                                        val targetPositionMs = unclampedPositionMs.coerceAtLeast(0L).let { target ->
-                                            if (castManager.durationMs > 0L) target.coerceAtMost(castManager.durationMs) else target
-                                        }
-                                        castManager.seekTo(
-                                            targetPositionMs,
-                                            wasPlayingBeforeSeek = isPlaying
+                                        val action = resolveDoubleTapAction(
+                                            tapX = down.position.x,
+                                            screenWidth = size.width.toFloat(),
+                                            centerPlayPauseEnabled = currentCenterDoubleTapPlayPauseEnabled,
+                                            hasActiveSeekChain = accumulatedDoubleTapSeek > 0L
                                         )
-                                        lastCastDoubleTapTargetMs = targetPositionMs
-                                        seekIndicator = if (isForwardSeek) {
-                                            "+${accumulatedDoubleTapSeek / 1000}s"
+                                        if (action == DoubleTapAction.PLAY_PAUSE) {
+                                            controlsVisible = false
+                                            if (isPlaying) castManager.pause() else castManager.play()
+                                            tapCount = 0
+                                            accumulatedDoubleTapSeek = 0L
+                                            lastDoubleTapSeekForward = null
+                                        } else if (!isPlaying) {
+                                            // Pular com dois toques em um Cast pausado é inconsistente entre receptores.
+                                            // Mantém os controles visíveis e não envia seek nesse estado.
+                                            controlsVisible = true
+                                            resetUITimer()
+                                            accumulatedDoubleTapSeek = 0L
+                                            lastDoubleTapSeekForward = null
                                         } else {
-                                            "-${accumulatedDoubleTapSeek / 1000}s"
+                                            controlsVisible = false
+                                            val seekStepMs = SettingsManager.getDoubleTapSeek(context) * 1000L
+                                            val isForwardSeek = action == DoubleTapAction.SEEK_FORWARD
+                                            accumulatedDoubleTapSeek = if (lastDoubleTapSeekForward == isForwardSeek) {
+                                                accumulatedDoubleTapSeek + seekStepMs
+                                            } else {
+                                                seekStepMs
+                                            }
+                                            lastDoubleTapSeekForward = isForwardSeek
+
+                                            val currentPositionMs = if (isContinuingTapSequence && tapCount > 1) {
+                                                lastCastDoubleTapTargetMs
+                                            } else {
+                                                castManager.currentPositionMs
+                                            }
+                                            val unclampedPositionMs = if (isForwardSeek) {
+                                                currentPositionMs + seekStepMs
+                                            } else {
+                                                currentPositionMs - seekStepMs
+                                            }
+                                            val targetPositionMs = unclampedPositionMs.coerceAtLeast(0L).let { target ->
+                                                if (castManager.durationMs > 0L) target.coerceAtMost(castManager.durationMs) else target
+                                            }
+                                            castManager.seekTo(
+                                                targetPositionMs,
+                                                wasPlayingBeforeSeek = isPlaying
+                                            )
+                                            lastCastDoubleTapTargetMs = targetPositionMs
+                                            seekIndicator = if (isForwardSeek) {
+                                                "+${accumulatedDoubleTapSeek / 1000}s"
+                                            } else {
+                                                "-${accumulatedDoubleTapSeek / 1000}s"
+                                            }
+                                            seekSide = if (isForwardSeek) Alignment.CenterEnd else Alignment.CenterStart
                                         }
-                                        seekSide = if (isForwardSeek) Alignment.CenterEnd else Alignment.CenterStart
                                     }
 
                                     val tapSequenceTime = currentTime
@@ -1976,6 +2023,32 @@ fun VideoPlayerOverlay(
                                 }
                                 return@awaitEachGesture
                             }
+
+                            if (currentIsControlsLocked) {
+                                var pointerReleasedCleanly = false
+                                var lastPosition = down.position
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val tracked = event.changes.firstOrNull { it.id == down.id }
+                                    tracked?.let {
+                                        lastPosition = it.position
+                                        if (!it.pressed && it.changedToUp() && !it.isConsumed) {
+                                            pointerReleasedCleanly = true
+                                        }
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                } while (event.changes.any { it.pressed })
+
+                                val isTap = pointerReleasedCleanly &&
+                                    !currentHideControlsForPiP &&
+                                    abs(lastPosition.x - down.position.x) <= 32.dp.toPx() &&
+                                    abs(lastPosition.y - down.position.y) <= 32.dp.toPx()
+                                if (isTap) {
+                                    lockedUnlockPromptVisible = !lockedUnlockPromptVisible
+                                }
+                                return@awaitEachGesture
+                            }
+
                             val downTime = System.currentTimeMillis()
                             val downX = down.position.x
                             val downY = down.position.y
@@ -1989,6 +2062,7 @@ fun VideoPlayerOverlay(
                             var initialDragX = 0f
                             var initialDragY = 0f
                             var startedTransformGesture = false
+                            var pointerReleasedCleanly = false
 
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -2002,6 +2076,7 @@ fun VideoPlayerOverlay(
 
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                                 if (change == null || !change.pressed) {
+                                    pointerReleasedCleanly = change != null && change.changedToUp() && !change.isConsumed
                                     break
                                 }
 
@@ -2085,7 +2160,7 @@ fun VideoPlayerOverlay(
 
                                         val finalSeekSeconds = (totalDragX / seekSensitivity).toInt()
 
-                                        if (finalSeekSeconds != 0 && duration > 0) {
+                                        if (finalSeekSeconds != 0 && videoDuration > 0) {
                                             mediaController?.let { controller ->
                                                 val newPosition = (initialPosition + finalSeekSeconds * 1000L)
                                                     .coerceIn(0, videoDuration)
@@ -2099,6 +2174,7 @@ fun VideoPlayerOverlay(
                                         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                                         val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                                         val initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                        val initialBoostPercent = audioBoostPercent
                                         val initialBrightness = window?.attributes?.screenBrightness
                                             ?.takeIf { it >= 0f }
                                             ?: (runCatching {
@@ -2117,11 +2193,19 @@ fun VideoPlayerOverlay(
                                                 }
                                                 brightnessIndicator = "${(newBrightness * 100).roundToInt()}%"
                                             } else {
-                                                val newVolume = (initialVolume + delta * maxVolume)
-                                                    .roundToInt()
-                                                    .coerceIn(0, maxVolume)
-                                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVolume, 0)
-                                                volumeIndicator = "${(newVolume * 100f / maxVolume).roundToInt()}%"
+                                                val target = computeVolumeGestureTarget(
+                                                    initialStreamVolume = initialVolume,
+                                                    maxStreamVolume = maxVolume,
+                                                    initialBoostPercent = initialBoostPercent,
+                                                    dragDeltaRatio = delta,
+                                                    boostEnabled = currentVolumeBoostEnabled
+                                                )
+                                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target.streamVolume, 0)
+                                                if (target.audioBoostPercent != audioBoostPercent) {
+                                                    audioBoostPercent = target.audioBoostPercent
+                                                    applyAudioBoostToController(mediaController, target.audioBoostPercent)
+                                                }
+                                                volumeIndicator = "${target.displayPercent}%"
                                             }
 
                                             val event = awaitPointerEvent()
@@ -2144,7 +2228,7 @@ fun VideoPlayerOverlay(
                                         }
                                     }
                                 }
-                            } else {
+                            } else if (pointerReleasedCleanly && !currentHideControlsForPiP && down.position.y <= size.height - 32.dp.toPx()) {
                                 val currentTime = System.currentTimeMillis()
                                 val isContinuingTapSequence = tapCount > 0 &&
                                     (currentTime - lastTapTime) <= doubleTapWindowMs(tapCount)
@@ -2162,37 +2246,54 @@ fun VideoPlayerOverlay(
                                         resetUITimer()
                                     }
                                 } else {
-                                    // Esconde a UI imediatamente
-                                    controlsVisible = false
-
-                                    val doubleTapSeek = SettingsManager.getDoubleTapSeek(context) * 1000L
-                                    val isForwardSeek = downX >= screenWidth / 2
-
-                                    accumulatedDoubleTapSeek = if (lastDoubleTapSeekForward == isForwardSeek) {
-                                        accumulatedDoubleTapSeek + doubleTapSeek
-                                    } else {
-                                        doubleTapSeek
-                                    }
-                                    lastDoubleTapSeekForward = isForwardSeek
-
-                                    mediaController?.let { controller ->
-                                        val basePos = doubleTapTargetPositionMs ?: controller.currentPosition
-                                        val delta = if (isForwardSeek) doubleTapSeek else -doubleTapSeek
-                                        val maxPos = controller.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
-                                        val targetPos = (basePos + delta).coerceIn(0L, maxPos)
-
-                                        doubleTapTargetPositionMs = targetPos
-                                        currentPosition = targetPos
-
-                                        if (!isForwardSeek) {
-                                            seekIndicator = "-${accumulatedDoubleTapSeek / 1000}s"
-                                            seekSide = Alignment.CenterStart
-                                        } else {
-                                            seekIndicator = "+${accumulatedDoubleTapSeek / 1000}s"
-                                            seekSide = Alignment.CenterEnd
+                                    val doubleTapAction = resolveDoubleTapAction(
+                                        tapX = downX,
+                                        screenWidth = screenWidth,
+                                        centerPlayPauseEnabled = currentCenterDoubleTapPlayPauseEnabled,
+                                        hasActiveSeekChain = accumulatedDoubleTapSeek > 0L
+                                    )
+                                    if (doubleTapAction == DoubleTapAction.PLAY_PAUSE) {
+                                        controlsVisible = false
+                                        accumulatedDoubleTapSeek = 0L
+                                        lastDoubleTapSeekForward = null
+                                        doubleTapTargetPositionMs = null
+                                        tapCount = 0
+                                        mediaController?.let { controller ->
+                                            if (controller.isPlaying) controller.pause() else controller.play()
                                         }
+                                    } else {
+                                        // Esconde a UI imediatamente
+                                        controlsVisible = false
 
-                                        controller.seekTo(targetPos)
+                                        val doubleTapSeek = SettingsManager.getDoubleTapSeek(context) * 1000L
+                                        val isForwardSeek = doubleTapAction == DoubleTapAction.SEEK_FORWARD
+
+                                        accumulatedDoubleTapSeek = if (lastDoubleTapSeekForward == isForwardSeek) {
+                                            accumulatedDoubleTapSeek + doubleTapSeek
+                                        } else {
+                                            doubleTapSeek
+                                        }
+                                        lastDoubleTapSeekForward = isForwardSeek
+
+                                        mediaController?.let { controller ->
+                                            val basePos = doubleTapTargetPositionMs ?: controller.currentPosition
+                                            val delta = if (isForwardSeek) doubleTapSeek else -doubleTapSeek
+                                            val maxPos = controller.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                            val targetPos = (basePos + delta).coerceIn(0L, maxPos)
+
+                                            doubleTapTargetPositionMs = targetPos
+                                            currentPosition = targetPos
+
+                                            if (!isForwardSeek) {
+                                                seekIndicator = "-${accumulatedDoubleTapSeek / 1000}s"
+                                                seekSide = Alignment.CenterStart
+                                            } else {
+                                                seekIndicator = "+${accumulatedDoubleTapSeek / 1000}s"
+                                                seekSide = Alignment.CenterEnd
+                                            }
+
+                                            controller.seekTo(targetPos)
+                                        }
                                     }
                                 }
 
@@ -2217,7 +2318,7 @@ fun VideoPlayerOverlay(
                         modifier = Modifier
                             .fillMaxSize()
                             .onGloballyPositioned { coordinates ->
-                                if (!isInPiPMode) {
+                                if (!hideControlsForPiP) {
                                     val bounds = coordinates.boundsInWindow()
                                     val nextRect = Rect(
                                         bounds.left.roundToInt(),
@@ -2253,23 +2354,19 @@ fun VideoPlayerOverlay(
                     }
                 }
 
-                if (isWaitingForRotationGate) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black)
+                if (!hideControlsForPiP) {
+                    // Indicadores visuais de gestos
+                    GestureIndicators(
+                        seekInfo = seekIndicator,
+                        seekAlignment = seekSide,
+                        volumeInfo = volumeIndicator,
+                        brightnessInfo = brightnessIndicator
                     )
                 }
 
-                // Indicadores visuais de gestos
-                GestureIndicators(
-                    seekInfo = seekIndicator,
-                    seekAlignment = seekSide,
-                    volumeInfo = volumeIndicator,
-                    brightnessInfo = brightnessIndicator
-                )
-
-                if (hasLoadedVideo && showBlockingBufferingUi && !isSeekingActive && !isPlaying && !hasRenderedFirstFrame) {
+                if (hasLoadedVideo && !isSeekingActive && !hasRenderedFirstFrame && !isCasting &&
+                    (showFirstFrameProgress || (showBlockingBufferingUi && !isPlaying))
+                ) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -2282,12 +2379,13 @@ fun VideoPlayerOverlay(
                     }
                 }
 
-                // Interface customizada com ícones de volume e brilho
-                AnimatedVisibility(
-                    visible = (controlsVisible || isSeekingActive || isCasting) && !isInPiPMode && hasLoadedVideo && (!showBlockingBufferingUi || isSeekingActive || isCasting),
-                    enter = fadeIn(animationSpec = tween(300)),
-                    exit = fadeOut(animationSpec = tween(300))
-                ) {
+                if (!hideControlsForPiP) {
+                    // Interface customizada com ícones de volume e brilho
+                    AnimatedVisibility(
+                        visible = !isControlsLocked && (controlsVisible || isSeekingActive || isCasting) && hasLoadedVideo && (!showBlockingBufferingUi || isSeekingActive || isCasting),
+                        enter = fadeIn(animationSpec = tween(300)),
+                        exit = fadeOut(animationSpec = tween(300))
+                    ) {
                     CustomVideoControls(
                         mediaController = mediaController,
                         castManager = castManager,
@@ -2471,70 +2569,119 @@ fun VideoPlayerOverlay(
                             sleepTimerActive = false
                             sleepTimerEndAtMs = 0L
                         },
-                        onSleepTimerConfirmed = {}
+                        onSleepTimerConfirmed = {},
+                        onLockControlsClick = {
+                            controlsVisible = false
+                            isControlsLocked = true
+                            lockedUnlockPromptVisible = true
+                        },
+                        volumeBoostEnabled = volumeBoostEnabled,
+                        audioBoostPercent = audioBoostPercent,
+                        onAudioBoostChange = { newPercent ->
+                            audioBoostPercent = newPercent.coerceIn(100, 200)
+                        }
                     )
                 }
 
-                AnimatedVisibility(
-                    visible = (rotationFeedbackVisible || playbackFeedbackVisible) && !isInPiPMode,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .offset(y = 64.dp)
-                        .padding(horizontal = 16.dp),
-                    enter = fadeIn(animationSpec = tween(160)),
-                    exit = fadeOut(animationSpec = tween(160))
-                ) {
-                    val message = if (playbackFeedbackMode != null && (playbackFeedbackVisible || !rotationFeedbackVisible)) {
-                        when (playbackFeedbackMode) {
-                            RepeatMode.NONE -> R.string.player_repeat_normal
-                            RepeatMode.SHUFFLE -> R.string.player_shuffle
-                            RepeatMode.REPEAT_ALL -> R.string.player_repeat_all
-                            RepeatMode.REPEAT_ONE -> R.string.player_repeat_one
-                            null -> R.string.player_repeat_normal
+                    AnimatedVisibility(
+                        visible = (rotationFeedbackVisible || playbackFeedbackVisible),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .offset(y = 64.dp)
+                            .padding(horizontal = 16.dp),
+                        enter = fadeIn(animationSpec = tween(160)),
+                        exit = fadeOut(animationSpec = tween(160))
+                    ) {
+                        val message = if (playbackFeedbackMode != null && (playbackFeedbackVisible || !rotationFeedbackVisible)) {
+                            when (playbackFeedbackMode) {
+                                RepeatMode.NONE -> R.string.player_repeat_normal
+                                RepeatMode.SHUFFLE -> R.string.player_shuffle
+                                RepeatMode.REPEAT_ALL -> R.string.player_repeat_all
+                                RepeatMode.REPEAT_ONE -> R.string.player_repeat_one
+                                null -> R.string.player_repeat_normal
+                            }
+                        } else when (lastRotationFeedbackMode) {
+                            RotationMode.VIDEO -> R.string.player_rotation_feedback_video
+                            RotationMode.SENSOR -> R.string.player_rotation_feedback_sensor
+                            RotationMode.PORTRAIT -> R.string.player_rotation_feedback_portrait
+                            RotationMode.LANDSCAPE -> R.string.player_rotation_feedback_landscape
                         }
-                    } else when (lastRotationFeedbackMode) {
-                        RotationMode.VIDEO -> R.string.player_rotation_feedback_video
-                        RotationMode.SENSOR -> R.string.player_rotation_feedback_sensor
-                        RotationMode.PORTRAIT -> R.string.player_rotation_feedback_portrait
-                        RotationMode.LANDSCAPE -> R.string.player_rotation_feedback_landscape
+                        Box(
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(message),
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
                     }
-                    Box(
-                        modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(message),
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-                    }
-                }
 
-                AnimatedVisibility(
-                    visible = controlsVisible && videoZoom > 1.01f && !isInPiPMode && hasLoadedVideo,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
-                        .padding(top = 82.dp),
-                    enter = fadeIn(animationSpec = tween(300)),
-                    exit = fadeOut(animationSpec = tween(300))
-                ) {
-                    Box(
+                    AnimatedVisibility(
+                        visible = !isControlsLocked && controlsVisible && videoZoom > 1.01f && hasLoadedVideo,
                         modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.58f), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center
+                            .align(Alignment.TopCenter)
+                            .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
+                            .padding(top = 82.dp),
+                        enter = fadeIn(animationSpec = tween(300)),
+                        exit = fadeOut(animationSpec = tween(300))
                     ) {
-                        Text(
-                            text = "${(videoZoom * 100).roundToInt()}%",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Box(
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.58f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${(videoZoom * 100).roundToInt()}%",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = isControlsLocked && lockedUnlockPromptVisible,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
+                            .padding(top = 20.dp),
+                        enter = fadeIn(animationSpec = tween(180)),
+                        exit = fadeOut(animationSpec = tween(180))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.72f), CircleShape)
+                                .clickable {
+                                    isControlsLocked = false
+                                    lockedUnlockPromptVisible = false
+                                    controlsVisible = true
+                                    resetUITimer()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LockOpen,
+                                contentDescription = stringResource(R.string.player_unlock_controls),
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.player_unlock_controls),
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }

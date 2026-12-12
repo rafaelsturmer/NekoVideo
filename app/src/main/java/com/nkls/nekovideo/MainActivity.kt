@@ -1,6 +1,7 @@
 package com.nkls.nekovideo
 
 import android.app.PictureInPictureParams
+import android.app.PictureInPictureUiState
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -103,7 +104,9 @@ class MainActivity : AppCompatActivity() {
     private var _isInPiPMode = mutableStateOf(false)
     val isInPiPMode: Boolean get() = _isInPiPMode.value
     val isInPiPModeState get() = _isInPiPMode  // ✅ Expor State para Compose observar
-    private var isEnteringPiP = false
+    private var _isTransitioningToPiP = mutableStateOf(false)
+    val isTransitioningToPiP: Boolean get() = _isTransitioningToPiP.value
+    val isTransitioningToPiPState get() = _isTransitioningToPiP
     private var isPlayerOverlayVisible = false
     private var lastPiPParams: PictureInPictureParams? = null
 
@@ -130,17 +133,17 @@ class MainActivity : AppCompatActivity() {
     fun enterPiPMode(params: PictureInPictureParams? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                isEnteringPiP = true
+                _isTransitioningToPiP.value = true
                 val targetParams = params ?: lastPiPParams ?: PiPUtils.createPiPParams(
                     this,
                     isPlaying = isPlaybackActiveForScreenOn()
                 )
 
                 if (!enterPictureInPictureMode(targetParams)) {
-                    isEnteringPiP = false
+                    _isTransitioningToPiP.value = false
                 }
             } catch (e: Exception) {
-                isEnteringPiP = false
+                _isTransitioningToPiP.value = false
                 Log.e("MainActivity", "Erro ao entrar em PiP: ${e.message}")
             }
         }
@@ -156,12 +159,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.S)
+    override fun onPictureInPictureUiStateChanged(pipState: PictureInPictureUiState) {
+        super.onPictureInPictureUiStateChanged(pipState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            if (pipState.isTransitioningToPip) {
+                _isTransitioningToPiP.value = true
+            } else if (!_isInPiPMode.value) {
+                _isTransitioningToPiP.value = false
+            }
+        }
+    }
+
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
         newConfig: android.content.res.Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        isEnteringPiP = false
+        _isTransitioningToPiP.value = false
         _isInPiPMode.value = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
             keepScreenOn(isPlaybackActiveForScreenOn())
@@ -326,6 +341,9 @@ class MainActivity : AppCompatActivity() {
             !_isInPiPMode.value
 
         if (shouldAutoEnterPiP) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                _isTransitioningToPiP.value = true
+            }
             if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
                 enterPiPMode()
             }
@@ -344,7 +362,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        val inPiP = isInPictureInPictureMode || _isInPiPMode.value || isEnteringPiP
+        val inPiP = isInPictureInPictureMode || _isInPiPMode.value || _isTransitioningToPiP.value
         if (!inPiP || !isPlaybackActiveForScreenOn()) {
             keepScreenOn(false)
         }
@@ -353,7 +371,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        isEnteringPiP = false
+        _isTransitioningToPiP.value = false
         keepScreenOn(false)
         pausePlaybackForBackgroundIfNeeded()
     }
@@ -392,7 +410,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        isEnteringPiP = false
+        _isTransitioningToPiP.value = false
         FolderVideoScanner.startStartupScan(this)
         Log.d("BackDebug", "📱 onResume - App em primeiro plano")
     }

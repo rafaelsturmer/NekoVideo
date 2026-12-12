@@ -455,10 +455,6 @@
     <string name="tab_audio">Audio</string>
     <string name="subtitle_file_select">Select subtitle file</string>
     <string name="subtitle_file_video_section">Subtitles in video</string>
-    <string name="subtitle_size_title">Subtitle size</string>
-    <string name="subtitle_size_small">Small</string>
-    <string name="subtitle_size_medium">Medium</string>
-    <string name="subtitle_size_large">Large</string>
     <string name="subtitles_off">Off</string>
     <string name="no_tracks_available">No tracks available</string>
 
@@ -617,4 +613,11 @@
     <string name="update_up_to_date">You are already on the latest version.</string>
     <string name="update_error_generic">Could not check or download the update.</string>
     <string name="update_error_package_mismatch">The release APK does not match this app package.</string>
+    <string name="player_lock_controls">Lock screen</string>
+    <string name="player_unlock_controls">Unlock</string>
+    <string name="player_audio_boost">Audio boost</string>
+    <string name="playback_volume_boost">Volume boost up to 200%</string>
+    <string name="playback_volume_boost_desc">Allow amplifying player audio above 100%</string>
+    <string name="playback_double_tap_center_play_pause">Center double-tap to Play/Pause</string>
+    <string name="playback_double_tap_center_play_pause_desc">Pause or resume playback when double-tapping the center of the screen</string>
 </resources>

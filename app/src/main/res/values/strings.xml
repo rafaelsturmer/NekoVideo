@@ -460,10 +460,6 @@
     <string name="tab_audio">Áudio</string>
     <string name="subtitle_file_select">Selecionar arquivo de legenda</string>
     <string name="subtitle_file_video_section">Legendas no video</string>
-    <string name="subtitle_size_title">Tamanho da legenda</string>
-    <string name="subtitle_size_small">Pequeno</string>
-    <string name="subtitle_size_medium">Medio</string>
-    <string name="subtitle_size_large">Grande</string>
     <string name="subtitles_off">Desativado</string>
     <string name="no_tracks_available">Nenhuma faixa disponível</string>
 
@@ -617,4 +613,11 @@
     <string name="update_up_to_date">Você já está na versão mais recente.</string>
     <string name="update_error_generic">Não foi possível verificar ou baixar a atualização.</string>
     <string name="update_error_package_mismatch">O APK do release não corresponde a este aplicativo.</string>
+    <string name="player_lock_controls">Bloquear tela</string>
+    <string name="player_unlock_controls">Desbloquear</string>
+    <string name="player_audio_boost">Boost de áudio</string>
+    <string name="playback_volume_boost">Boost de volume até 200%</string>
+    <string name="playback_volume_boost_desc">Permite amplificar o áudio acima de 100% no player</string>
+    <string name="playback_double_tap_center_play_pause">Toque duplo no centro para Play/Pause</string>
+    <string name="playback_double_tap_center_play_pause_desc">Pausa ou retoma o vídeo ao dar dois toques no centro da tela</string>
 </resources>

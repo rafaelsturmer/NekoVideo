@@ -44,7 +44,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -52,12 +51,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocalOffer
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Pause
@@ -193,7 +194,11 @@ fun CustomVideoControls(
     sleepTimerEndAtMs: Long,
     onSleepTimerStarted: (Long) -> Unit,
     onSleepTimerCleared: () -> Unit,
-    onSleepTimerConfirmed: () -> Unit
+    onSleepTimerConfirmed: () -> Unit,
+    onLockControlsClick: () -> Unit = {},
+    volumeBoostEnabled: Boolean = true,
+    audioBoostPercent: Int = 100,
+    onAudioBoostChange: (Int) -> Unit = {}
 ) {
     val controller = mediaController
     if (controller == null && !isCasting) return
@@ -208,6 +213,8 @@ fun CustomVideoControls(
     var showActionDrawer by remember { mutableStateOf(false) }
     var resumeAfterActionDrawer by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
+    var showAudioBoostDialog by remember { mutableStateOf(false) }
+    val audioBoostSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showSleepTimerStatusDialog by remember { mutableStateOf(false) }
     var resumeAfterSleepTimerStatusDialog by remember { mutableStateOf(false) }
     var sleepTimerRemainingMs by remember { mutableStateOf(0L) }
@@ -539,6 +546,22 @@ fun CustomVideoControls(
                             }
                         }
 
+                        if (!isCasting) {
+                            IconButton(
+                                onClick = onLockControlsClick,
+                                modifier = Modifier
+                                    .background(CtrlBtnBg, CircleShape)
+                                    .size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = stringResource(R.string.player_lock_controls),
+                                    tint = CtrlIconOn,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
                         if (sleepTimerActive && !isCasting) {
                             IconButton(
                                 onClick = { openSleepTimerStatusDialog() },
@@ -660,8 +683,8 @@ fun CustomVideoControls(
                             )
                         )
                     )
-                    .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility.only(WindowInsetsSides.Bottom))
-                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                    .padding(horizontal = 12.dp)
             ) {
                 // Seek bar
                 if (duration > 0) {
@@ -1160,6 +1183,21 @@ fun CustomVideoControls(
                             }
                         )
 
+                        if (!isCasting && volumeBoostEnabled) {
+                            DrawerActionItem(
+                                icon = Icons.AutoMirrored.Filled.VolumeUp,
+                                label = stringResource(R.string.player_audio_boost),
+                                tint = CtrlIconOn,
+                                trailingLabel = "${audioBoostPercent}%",
+                                isActive = audioBoostPercent > 100,
+                                onClick = {
+                                    showActionDrawer = false
+                                    showAudioBoostDialog = true
+                                    resetUITimer()
+                                }
+                            )
+                        }
+
                         DrawerActionItem(
                             icon = Icons.Default.NightsStay,
                             label = stringResource(R.string.player_sleep_timer),
@@ -1185,6 +1223,73 @@ fun CustomVideoControls(
                                 closeActionDrawer(shouldResumePlayback = false)
                                 onDeleteClick()
                             }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showAudioBoostDialog && volumeBoostEnabled) {
+            AppBottomSheet(
+                onDismissRequest = {
+                    showAudioBoostDialog = false
+                    if (resumeAfterActionDrawer) {
+                        resumeActivePlayback()
+                        resumeAfterActionDrawer = false
+                    }
+                    resetUITimer()
+                },
+                sheetState = audioBoostSheetState,
+                title = stringResource(R.string.player_audio_boost),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                contentPadding = PaddingValues(start = 20.dp, top = 12.dp, end = 20.dp, bottom = 28.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "${audioBoostPercent}%",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 40.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Slider(
+                        value = audioBoostPercent.coerceIn(100, 200).toFloat(),
+                        onValueChange = { value ->
+                            val snapped = kotlin.math.round((value - 100f) / 5f).toInt().coerceIn(0, 20) * 5 + 100
+                            onAudioBoostChange(snapped)
+                        },
+                        valueRange = 100f..200f,
+                        steps = 19,
+                        colors = SliderDefaults.colors(
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "100%",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
+                        )
+                        TextButton(
+                            onClick = { onAudioBoostChange(100) },
+                            enabled = audioBoostPercent != 100
+                        ) {
+                            Text("100%")
+                        }
+                        Text(
+                            text = "200%",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
                         )
                     }
                 }

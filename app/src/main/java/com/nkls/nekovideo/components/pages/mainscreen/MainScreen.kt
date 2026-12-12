@@ -317,7 +317,10 @@ fun MainScreen(
 
     // Back press centralizado no BackHandler abaixo
 
-    var isInPiPMode by remember { mutableStateOf(false) }
+    val mainActivity = remember(hostActivity) {
+        (hostActivity as? MainActivity) ?: (context.findActivity() as? MainActivity)
+    }
+    val isInPiPMode by mainActivity?.isInPiPModeState ?: remember { mutableStateOf(false) }
 
     var showPrivateFolders by remember {
         mutableStateOf(FilesManager.SecureFoldersVisibility.areSecureFoldersVisible(context))
@@ -740,7 +743,6 @@ fun MainScreen(
         if (isExternalPlayerSession) {
             MediaPlaybackService.stopService(context)
             showPlayerOverlay = false
-            isInPiPMode = false
             isExternalPlayerSession = false
             hostActivity.finish()
             return
@@ -756,23 +758,10 @@ fun MainScreen(
             MediaPlaybackService.stopService(context)
         }
         showPlayerOverlay = false
-        isInPiPMode = false
     }
 
     val currentTheme by themeManager.themeMode.collectAsState()
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-
-    // ✅ DETECTOR DE MODO PIP
-    LaunchedEffect(Unit) {
-        val activity = context.findActivity() as? MainActivity
-        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // Observar mudanças de configuração
-            while (true) {
-                isInPiPMode = activity.isInPiPMode
-                delay(200)
-            }
-        }
-    }
 
     LaunchedEffect(showPlayerOverlay) {
         (hostActivity as? MainActivity)?.setPlayerOverlayVisible(showPlayerOverlay)
@@ -874,9 +863,6 @@ fun MainScreen(
 
     LaunchedEffect(externalVideoReceived) {
         if (externalVideoReceived) {
-            // Aguardar serviço de mídia inicializar
-            delay(800)
-
             openPlayerOverlay(externalSession = true)
 
             val activity = context.findActivity() as? MainActivity
@@ -2061,7 +2047,6 @@ fun MainScreen(
             },
             onManageTags = {
                 showPlayerOverlay = false
-                isInPiPMode = false
                 navController.navigate("settings/tags")
             },
             onVideoDeleted = { deletedPath ->
@@ -2083,6 +2068,10 @@ fun MainScreen(
                     arrayOf(
                         "application/x-subrip",
                         "text/vtt",
+                        "text/x-ssa",
+                        "text/x-ass",
+                        "application/x-ssa",
+                        "application/x-ass",
                         "text/plain",
                         "application/octet-stream"
                     )
