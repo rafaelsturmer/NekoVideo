@@ -140,6 +140,7 @@ private const val BUFFERING_UI_STALL_TIMEOUT_MS = 900L
 private const val BUFFERING_PROGRESS_EPSILON_MS = 200L
 private const val VERTICAL_GESTURE_FULL_RANGE_RATIO = 0.6f
 private const val MAX_VIDEO_ZOOM = 4f
+private const val RAPID_SEEK_THROTTLE_MS = 50L
 
 private data class PreferredTrack(
     val label: String?,
@@ -343,6 +344,9 @@ fun VideoPlayerOverlay(
     var accumulatedDoubleTapSeek by remember { mutableStateOf(0L) }
     var lastDoubleTapSeekForward by remember { mutableStateOf<Boolean?>(null) }
     var lastCastDoubleTapTargetMs by remember { mutableStateOf(0L) }
+    var doubleTapTargetPositionMs by remember { mutableStateOf<Long?>(null) }
+    var lastDoubleTapSeekDispatchedAtMs by remember { mutableStateOf(0L) }
+    var pendingDoubleTapSeekJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val doubleTapTimeWindow = 400L // 400ms para detectar double tap e taps acumulados
 
     fun resetVideoZoom() {
@@ -360,6 +364,9 @@ fun VideoPlayerOverlay(
 
     LaunchedEffect(currentVideoPath) {
         resetVideoZoom()
+        pendingDoubleTapSeekJob?.cancel()
+        pendingDoubleTapSeekJob = null
+        doubleTapTargetPositionMs = null
     }
 
     // ✅ Esconder controles e resetar zoom quando entrar no PIP
@@ -1222,7 +1229,9 @@ fun VideoPlayerOverlay(
 
                 currentPlaybackState = playbackState
                 hasLoadedVideo = mediaController!!.currentMediaItem != null
-                currentPosition = newPosition
+                if (doubleTapTargetPositionMs == null) {
+                    currentPosition = newPosition
+                }
                 duration = mediaController!!.duration.takeIf { it > 0 } ?: 0L
                 isPlaying = mediaController!!.isPlaying
 
@@ -2166,21 +2175,36 @@ fun VideoPlayerOverlay(
                                     lastDoubleTapSeekForward = isForwardSeek
 
                                     mediaController?.let { controller ->
-                                        val currentPos = controller.currentPosition
+                                        val basePos = doubleTapTargetPositionMs ?: controller.currentPosition
+                                        val delta = if (isForwardSeek) doubleTapSeek else -doubleTapSeek
+                                        val maxPos = controller.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                        val targetPos = (basePos + delta).coerceIn(0L, maxPos)
+
+                                        doubleTapTargetPositionMs = targetPos
+                                        currentPosition = targetPos
 
                                         if (!isForwardSeek) {
-                                            // Lado esquerdo - voltar
-                                            val newPosition =
-                                                (currentPos - doubleTapSeek).coerceAtLeast(0)
-                                            controller.seekTo(newPosition)
                                             seekIndicator = "-${accumulatedDoubleTapSeek / 1000}s"
                                             seekSide = Alignment.CenterStart
                                         } else {
-                                            // Lado direito - avançar
-                                            val newPosition = currentPos + doubleTapSeek
-                                            controller.seekTo(newPosition)
                                             seekIndicator = "+${accumulatedDoubleTapSeek / 1000}s"
                                             seekSide = Alignment.CenterEnd
+                                        }
+
+                                        pendingDoubleTapSeekJob?.cancel()
+                                        pendingDoubleTapSeekJob = null
+                                        val now = System.currentTimeMillis()
+                                        val elapsed = now - lastDoubleTapSeekDispatchedAtMs
+                                        if (elapsed >= RAPID_SEEK_THROTTLE_MS) {
+                                            controller.seekTo(targetPos)
+                                            lastDoubleTapSeekDispatchedAtMs = now
+                                        } else {
+                                            pendingDoubleTapSeekJob = coroutineScope.launch {
+                                                delay(RAPID_SEEK_THROTTLE_MS - elapsed)
+                                                val latestTarget = doubleTapTargetPositionMs ?: targetPos
+                                                controller.seekTo(latestTarget)
+                                                lastDoubleTapSeekDispatchedAtMs = System.currentTimeMillis()
+                                            }
                                         }
                                     }
                                 }
@@ -2189,6 +2213,9 @@ fun VideoPlayerOverlay(
                                 coroutineScope.launch {
                                     delay(doubleTapTimeWindow)
                                     if (lastTapTime == tapSequenceTime) {
+                                        pendingDoubleTapSeekJob?.join()
+                                        pendingDoubleTapSeekJob = null
+                                        doubleTapTargetPositionMs = null
                                         tapCount = 0
                                         accumulatedDoubleTapSeek = 0L
                                         lastDoubleTapSeekForward = null

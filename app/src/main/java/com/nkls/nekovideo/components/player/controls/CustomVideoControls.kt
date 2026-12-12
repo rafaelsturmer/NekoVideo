@@ -16,6 +16,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -94,7 +96,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,7 +103,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -124,11 +128,14 @@ import com.nkls.nekovideo.components.helpers.DLNACastManager
 import com.nkls.nekovideo.components.helpers.XorMediaDataSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -143,6 +150,7 @@ private val CtrlDrawerItemBg = Color.White.copy(alpha = 0.045f)
 private val CtrlDrawerItemActiveBg = Color.White.copy(alpha = 0.09f)
 private val CtrlDrawerItemDestructiveBg = Color(0xFFB84040).copy(alpha = 0.12f)
 private val CtrlDrawerIconBg = Color.White.copy(alpha = 0.07f)
+private const val LIVE_SCRUB_SEEK_INTERVAL_MS = 50L
 private val CtrlDrawerIconActiveBg = Color(0xFF4CAF50).copy(alpha = 0.18f)
 private val CtrlDrawerDivider = Color.White.copy(alpha = 0.07f)
 private val CtrlDrawerDeleteTint = Color(0xFFFF8A80)
@@ -205,18 +213,22 @@ fun CustomVideoControls(
     var sleepTimerRemainingMs by remember { mutableStateOf(0L) }
     var tempPosition by remember(videoPath) { mutableLongStateOf(currentPosition) }
     var isDragging by remember(videoPath) { mutableStateOf(false) }
+    var fineScrubScale by remember(videoPath) { mutableStateOf(1.0) }
     var scrubPreviewBitmap by remember(videoPath) { mutableStateOf<Bitmap?>(null) }
     var isLoadingScrubPreview by remember(videoPath) { mutableStateOf(false) }
     var wasPlayingBeforeTimelineSeek by remember { mutableStateOf(false) }
     val finishTimelineSeek = rememberUpdatedState<() -> Unit> {
         if (isDragging) {
             isDragging = false
+            fineScrubScale = 1.0
             isLoadingScrubPreview = false
             if (isCasting) {
                 castManager.seekTo(
                     posMs = tempPosition,
                     resumePlaybackIfPaused = true
                 )
+            } else {
+                controller?.seekTo(tempPosition)
             }
             onSeekEnd(wasPlayingBeforeTimelineSeek)
         }
@@ -239,6 +251,47 @@ fun CustomVideoControls(
 
     LaunchedEffect(currentPosition, isDragging) {
         if (!isDragging) tempPosition = currentPosition
+    }
+
+    LaunchedEffect(controller, isCasting) {
+        if (controller == null || isCasting) return@LaunchedEffect
+        var lastDispatchedAtMs = 0L
+        var lastDispatchedPos = -1L
+        var pendingSeekJob: Job? = null
+
+        try {
+            snapshotFlow { if (isDragging) tempPosition else null }
+                .distinctUntilChanged()
+                .collect { targetPos ->
+                    if (targetPos == null) {
+                        pendingSeekJob?.cancel()
+                        pendingSeekJob = null
+                        lastDispatchedPos = -1L
+                        return@collect
+                    }
+
+                    val now = android.os.SystemClock.uptimeMillis()
+                    val elapsed = now - lastDispatchedAtMs
+                    if (elapsed >= LIVE_SCRUB_SEEK_INTERVAL_MS && pendingSeekJob?.isActive != true) {
+                        controller.seekTo(targetPos)
+                        lastDispatchedAtMs = now
+                        lastDispatchedPos = targetPos
+                    } else if (pendingSeekJob?.isActive != true) {
+                        val remainingMs = (LIVE_SCRUB_SEEK_INTERVAL_MS - elapsed).coerceAtLeast(0L)
+                        pendingSeekJob = launch {
+                            delay(remainingMs)
+                            val latestTarget = tempPosition
+                            if (isDragging && latestTarget != lastDispatchedPos) {
+                                controller.seekTo(latestTarget)
+                                lastDispatchedAtMs = android.os.SystemClock.uptimeMillis()
+                                lastDispatchedPos = latestTarget
+                            }
+                        }
+                    }
+                }
+        } finally {
+            pendingSeekJob?.cancel()
+        }
     }
 
     LaunchedEffect(videoPath, allowTimelinePreview, duration) {
@@ -618,59 +671,117 @@ fun CustomVideoControls(
                             .height(48.dp)
                     ) {
                         val previewWidth = 144.dp
-                        // Ignore movements smaller than five dp so resting-finger jitter does not
-                        // constantly change the preview or the final seek point.
-                        val timelineDeadZoneMs = kotlin.math.ceil(
-                            duration.toDouble() * 5f / maxWidth.value.coerceAtLeast(1f)
-                        ).toLong().coerceAtLeast(1L)
-                        Slider(
-                            value = if (isDragging) tempPosition.toFloat() else currentPosition.toFloat(),
-                            onValueChange = { newValue ->
-                                val requestedPosition = newValue.toLong()
-                                val positionDelta = kotlin.math.abs(requestedPosition - tempPosition)
-                                val shouldAcceptPosition =
-                                    !isDragging || positionDelta >= timelineDeadZoneMs
+                        val barMaxWidth = this.maxWidth
+                        val density = LocalDensity.current
+                        val thumbGrabSlopPx = with(density) { TimelineSeekMath.THUMB_GRAB_SLOP_DP.dp.toPx() }
+                        val latestCurrentPosition by rememberUpdatedState(currentPosition)
+                        val latestIsPlaying by rememberUpdatedState(isPlaying)
+                        val displayPosition = if (isDragging) tempPosition else currentPosition
+                        val displayFraction = (displayPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                        val thumbDiameter = if (isDragging) 16.dp else 12.dp
 
-                                if (!isDragging) {
-                                    wasPlayingBeforeTimelineSeek =
-                                        controller?.isPlaying == true || controller?.playWhenReady == true || isPlaying
-                                    isDragging = true
-                                    isLoadingScrubPreview = allowTimelinePreview && scrubPreviewBitmap == null
-                                    onSeekStart()
-                                }
-                                if (shouldAcceptPosition) {
-                                    tempPosition = requestedPosition
-                                    if (!isCasting) controller?.seekTo(tempPosition)
-                                }
-                            },
-                            onValueChangeFinished = {
-                                finishTimelineSeek.value()
-                            },
-                            valueRange = 0f..duration.toFloat(),
-                            thumb = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(if (isDragging) 16.dp else 12.dp)
-                                        .background(Color.White, CircleShape)
-                                )
-                            },
-                            track = { sliderState ->
-                                SliderDefaults.Track(
-                                    sliderState = sliderState,
-                                    modifier = Modifier.height(3.dp),
-                                    colors = SliderDefaults.colors(
-                                        activeTrackColor = Color.White,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.22f)
-                                    ),
-                                    thumbTrackGapSize = 0.dp,
-                                    trackInsideCornerSize = 0.dp,
-                                    drawStopIndicator = null
-                                )
-                            },
+                        Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                        )
+                                .height(40.dp)
+                                .pointerInput(videoPath, duration) {
+                                    val trackWidthPx = size.width.toFloat().coerceAtLeast(1f)
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val downX = down.position.x
+                                        val downY = down.position.y
+
+                                        val (initialScrubMs, grabbedThumb) =
+                                            TimelineSeekMath.computeInitialScrubPositionMs(
+                                                touchX = downX,
+                                                trackWidthPx = trackWidthPx,
+                                                currentPositionMs = latestCurrentPosition,
+                                                durationMs = duration,
+                                                thumbGrabSlopPx = thumbGrabSlopPx
+                                            )
+                                        var scrubPosMs = initialScrubMs
+                                        var lastX = downX
+                                        var usedRelativeMode = grabbedThumb
+
+                                        wasPlayingBeforeTimelineSeek =
+                                            controller?.isPlaying == true || controller?.playWhenReady == true || latestIsPlaying
+                                        isDragging = true
+                                        fineScrubScale = 1.0
+                                        isLoadingScrubPreview = allowTimelinePreview && scrubPreviewBitmap == null
+                                        tempPosition = TimelineSeekMath.toPositionMs(scrubPosMs, duration)
+                                        onSeekStart()
+                                        down.consume()
+
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: event.changes.firstOrNull()
+                                                    ?: break
+                                                if (!change.pressed) {
+                                                    change.consume()
+                                                    break
+                                                }
+
+                                                val currentX = change.position.x
+                                                val deltaX = currentX - lastX
+                                                lastX = currentX
+
+                                                val verticalOffsetDp =
+                                                    kotlin.math.abs(change.position.y - downY) / density.density
+                                                val scale = TimelineSeekMath.precisionScaleForVerticalOffsetDp(
+                                                    verticalOffsetDp
+                                                )
+                                                if (scale < 1.0) {
+                                                    usedRelativeMode = true
+                                                }
+                                                fineScrubScale = scale
+
+                                                scrubPosMs = TimelineSeekMath.computeUpdatedScrubPositionMs(
+                                                    currentScrubPosMs = scrubPosMs,
+                                                    touchX = currentX,
+                                                    deltaX = deltaX,
+                                                    trackWidthPx = trackWidthPx,
+                                                    durationMs = duration,
+                                                    scale = scale,
+                                                    useRelativeMode = usedRelativeMode
+                                                )
+                                                tempPosition = TimelineSeekMath.toPositionMs(scrubPosMs, duration)
+                                                change.consume()
+                                            }
+                                        } finally {
+                                            fineScrubScale = 1.0
+                                            finishTimelineSeek.value()
+                                        }
+                                    }
+                                }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.22f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(displayFraction)
+                                        .background(Color.White)
+                                )
+                            }
+
+                            val thumbOffsetX = ((barMaxWidth - thumbDiameter).coerceAtLeast(0.dp)) * displayFraction
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .offset(x = thumbOffsetX)
+                                    .size(thumbDiameter)
+                                    .background(Color.White, CircleShape)
+                            )
+                        }
 
                         val previewBitmap = scrubPreviewBitmap
                         if (allowTimelinePreview && isDragging) {
@@ -732,12 +843,36 @@ fun CustomVideoControls(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Tempo atual
-                        Text(
-                            text = formatVideoTime(if (isDragging) tempPosition else currentPosition),
-                            color = Color.White.copy(alpha = 0.75f),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Light
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = formatVideoTime(if (isDragging) tempPosition else currentPosition),
+                                color = Color.White.copy(alpha = 0.75f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Light
+                            )
+                            if (isDragging && fineScrubScale < 1.0) {
+                                val precisionLabel = when {
+                                    fineScrubScale <= 0.05 -> "0.04×"
+                                    fineScrubScale <= 0.12 -> "0.1×"
+                                    else -> "0.25×"
+                                }
+                                Text(
+                                    text = precisionLabel,
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .background(
+                                            Color.White.copy(alpha = 0.18f),
+                                            RoundedCornerShape(4.dp)
+                                        )
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
 
                         if (totalPlaylistSize > 1) {
                             Text(

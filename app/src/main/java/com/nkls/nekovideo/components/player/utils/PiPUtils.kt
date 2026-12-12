@@ -10,6 +10,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.util.Rational
 import androidx.annotation.RequiresApi
+import com.nkls.nekovideo.R
 import kotlin.math.roundToInt
 
 /**
@@ -80,7 +81,7 @@ object PiPUtils {
         actions.add(
             createRemoteAction(
                 context,
-                android.R.drawable.ic_media_previous,
+                R.drawable.ic_pip_previous,
                 "Previous",
                 PiPConstants.REQUEST_CODE_PREVIOUS
             )
@@ -89,7 +90,7 @@ object PiPUtils {
         actions.add(
             createRemoteAction(
                 context,
-                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (isPlaying) R.drawable.ic_pip_pause else R.drawable.ic_pip_play,
                 if (isPlaying) "Pause" else "Play",
                 PiPConstants.REQUEST_CODE_PLAY_PAUSE
             )
@@ -98,7 +99,7 @@ object PiPUtils {
         actions.add(
             createRemoteAction(
                 context,
-                android.R.drawable.ic_media_next,
+                R.drawable.ic_pip_next,
                 "Next",
                 PiPConstants.REQUEST_CODE_NEXT
             )
