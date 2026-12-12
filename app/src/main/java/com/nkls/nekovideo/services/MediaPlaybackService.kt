@@ -438,8 +438,20 @@ class MediaPlaybackService : MediaSessionService() {
             if (isPlaying) {
                 scheduleProgressPersistence()
             } else {
-                persistContinueWatchingState()
+                val currentPlayer = player
+                val isTransientSeekBuffering = currentPlayer != null &&
+                    currentPlayer.playWhenReady &&
+                    currentPlayer.playbackState == Player.STATE_BUFFERING
+                if (!isTransientSeekBuffering) {
+                    persistContinueWatchingState()
+                }
                 cancelProgressPersistence()
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady && player?.playbackState == Player.STATE_BUFFERING) {
+                persistContinueWatchingState()
             }
         }
 

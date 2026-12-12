@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -140,7 +141,11 @@ private const val BUFFERING_UI_STALL_TIMEOUT_MS = 900L
 private const val BUFFERING_PROGRESS_EPSILON_MS = 200L
 private const val VERTICAL_GESTURE_FULL_RANGE_RATIO = 0.6f
 private const val MAX_VIDEO_ZOOM = 4f
-private const val RAPID_SEEK_THROTTLE_MS = 50L
+private const val DOUBLE_TAP_INITIAL_WINDOW_MS = 350L
+private const val DOUBLE_TAP_CONTINUE_WINDOW_MS = 750L
+
+private fun doubleTapWindowMs(tapCount: Int): Long =
+    if (tapCount >= 2) DOUBLE_TAP_CONTINUE_WINDOW_MS else DOUBLE_TAP_INITIAL_WINDOW_MS
 
 private data class PreferredTrack(
     val label: String?,
@@ -345,9 +350,6 @@ fun VideoPlayerOverlay(
     var lastDoubleTapSeekForward by remember { mutableStateOf<Boolean?>(null) }
     var lastCastDoubleTapTargetMs by remember { mutableStateOf(0L) }
     var doubleTapTargetPositionMs by remember { mutableStateOf<Long?>(null) }
-    var lastDoubleTapSeekDispatchedAtMs by remember { mutableStateOf(0L) }
-    var pendingDoubleTapSeekJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val doubleTapTimeWindow = 400L // 400ms para detectar double tap e taps acumulados
 
     fun resetVideoZoom() {
         videoZoom = 1f
@@ -364,8 +366,6 @@ fun VideoPlayerOverlay(
 
     LaunchedEffect(currentVideoPath) {
         resetVideoZoom()
-        pendingDoubleTapSeekJob?.cancel()
-        pendingDoubleTapSeekJob = null
         doubleTapTargetPositionMs = null
     }
 
@@ -376,6 +376,9 @@ fun VideoPlayerOverlay(
             resetVideoZoom()
         }
     }
+
+    val isEffectivelyPlaying = isPlaying ||
+        (currentPlaybackState == Player.STATE_BUFFERING && mediaController?.playWhenReady == true)
 
     @RequiresApi(Build.VERSION_CODES.O)
     fun buildCurrentPiPParams(autoEnter: Boolean): PictureInPictureParams {
@@ -404,7 +407,7 @@ fun VideoPlayerOverlay(
 
         return PiPUtils.createPiPParams(
             context = context,
-            isPlaying = isPlaying,
+            isPlaying = isEffectivelyPlaying,
             videoWidth = effectiveW,
             videoHeight = effectiveH,
             sourceRectHint = rectHint,
@@ -414,12 +417,11 @@ fun VideoPlayerOverlay(
 
     LaunchedEffect(
         isVisible,
-        isPlaying,
+        isEffectivelyPlaying,
         isCasting,
         isInPiPMode,
         autoPiPEnabled,
         lastKnownVideoSize,
-        currentPlaybackState,
         playerViewWindowRect,
         videoZoom
     ) {
@@ -427,9 +429,7 @@ fun VideoPlayerOverlay(
         if (!isVisible) {
             mainActivity.disableAutoPiP()
         } else {
-            val isActivelyPlaying = isPlaying ||
-                (currentPlaybackState == Player.STATE_BUFFERING && mediaController?.playWhenReady == true)
-            val autoEnter = autoPiPEnabled && isActivelyPlaying && !isCasting && !isInPiPMode
+            val autoEnter = autoPiPEnabled && isEffectivelyPlaying && !isCasting && !isInPiPMode
             mainActivity.updatePiPParams(buildCurrentPiPParams(autoEnter = autoEnter))
         }
     }
@@ -1341,7 +1341,7 @@ fun VideoPlayerOverlay(
     // Esconder indicador de seek após tempo
     LaunchedEffect(seekIndicator) {
         if (seekIndicator != null) {
-            delay(500)
+            delay(DOUBLE_TAP_CONTINUE_WINDOW_MS)
             seekIndicator = null
         }
     }
@@ -1749,10 +1749,7 @@ fun VideoPlayerOverlay(
         }
     }
 
-    val shouldKeepScreenOn = isVisible && (
-        isPlaying ||
-            (currentPlaybackState == Player.STATE_BUFFERING && mediaController?.playWhenReady == true)
-        )
+    val shouldKeepScreenOn = isVisible && isEffectivelyPlaying
 
     DisposableEffect(shouldKeepScreenOn, isInPiPMode) {
         val window = activity?.window
@@ -1881,6 +1878,9 @@ fun VideoPlayerOverlay(
         )
     }
 
+    val currentDragSeekEnabled by rememberUpdatedState(dragSeekEnabled)
+    val currentVolumeBrightnessGesturesEnabled by rememberUpdatedState(volumeBrightnessGesturesEnabled)
+
     // Overlay animado com gestos SIMPLIFICADOS (só double tap para seek)
     AnimatedVisibility(
         visible = isVisible,
@@ -1892,7 +1892,7 @@ fun VideoPlayerOverlay(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
-                    .pointerInput(hasLoadedVideo, currentPlaybackState, dragSeekEnabled, volumeBrightnessGesturesEnabled, isCasting) {
+                    .pointerInput(isCasting) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = true)
                             if (isCasting) {
@@ -1910,7 +1910,7 @@ fun VideoPlayerOverlay(
                                 if (isTap) {
                                     val currentTime = System.currentTimeMillis()
                                     val isContinuingTapSequence = tapCount > 0 &&
-                                        currentTime - lastTapTime <= doubleTapTimeWindow
+                                        currentTime - lastTapTime <= doubleTapWindowMs(tapCount)
                                     tapCount = if (isContinuingTapSequence) tapCount + 1 else 1
                                     lastTapTime = currentTime
 
@@ -1966,7 +1966,7 @@ fun VideoPlayerOverlay(
 
                                     val tapSequenceTime = currentTime
                                     coroutineScope.launch {
-                                        delay(doubleTapTimeWindow)
+                                        delay(doubleTapWindowMs(tapCount))
                                         if (lastTapTime == tapSequenceTime) {
                                             tapCount = 0
                                             accumulatedDoubleTapSeek = 0L
@@ -2064,7 +2064,7 @@ fun VideoPlayerOverlay(
                                         val seekSensitivity = screenWidth / 30f
                                         val isHorizontalGesture = abs(initialDragX) >= abs(initialDragY)
 
-                                        if (isHorizontalGesture && dragSeekEnabled) {
+                                        if (isHorizontalGesture && currentDragSeekEnabled) {
                                         var totalDragX = initialDragX
                                         var lastSeekSeconds = 0
 
@@ -2092,7 +2092,7 @@ fun VideoPlayerOverlay(
                                                 controller.seekTo(newPosition)
                                             }
                                         }
-                                        } else if (!isHorizontalGesture && volumeBrightnessGesturesEnabled) {
+                                        } else if (!isHorizontalGesture && currentVolumeBrightnessGesturesEnabled) {
                                         val isBrightnessGesture = downX < screenWidth / 2f
                                         val gestureRange = screenHeight * VERTICAL_GESTURE_FULL_RANGE_RATIO
                                         val window = activity?.window
@@ -2147,13 +2147,14 @@ fun VideoPlayerOverlay(
                             } else {
                                 val currentTime = System.currentTimeMillis()
                                 val isContinuingTapSequence = tapCount > 0 &&
-                                    (currentTime - lastTapTime) <= doubleTapTimeWindow
+                                    (currentTime - lastTapTime) <= doubleTapWindowMs(tapCount)
                                 tapCount = if (isContinuingTapSequence) tapCount + 1 else 1
                                 lastTapTime = currentTime
 
                                 if (tapCount == 1) {
                                     accumulatedDoubleTapSeek = 0L
                                     lastDoubleTapSeekForward = null
+                                    doubleTapTargetPositionMs = null
 
                                     // Toggle da UI imediatamente (sem delay!)
                                     controlsVisible = !controlsVisible
@@ -2191,30 +2192,14 @@ fun VideoPlayerOverlay(
                                             seekSide = Alignment.CenterEnd
                                         }
 
-                                        pendingDoubleTapSeekJob?.cancel()
-                                        pendingDoubleTapSeekJob = null
-                                        val now = System.currentTimeMillis()
-                                        val elapsed = now - lastDoubleTapSeekDispatchedAtMs
-                                        if (elapsed >= RAPID_SEEK_THROTTLE_MS) {
-                                            controller.seekTo(targetPos)
-                                            lastDoubleTapSeekDispatchedAtMs = now
-                                        } else {
-                                            pendingDoubleTapSeekJob = coroutineScope.launch {
-                                                delay(RAPID_SEEK_THROTTLE_MS - elapsed)
-                                                val latestTarget = doubleTapTargetPositionMs ?: targetPos
-                                                controller.seekTo(latestTarget)
-                                                lastDoubleTapSeekDispatchedAtMs = System.currentTimeMillis()
-                                            }
-                                        }
+                                        controller.seekTo(targetPos)
                                     }
                                 }
 
                                 val tapSequenceTime = currentTime
                                 coroutineScope.launch {
-                                    delay(doubleTapTimeWindow)
+                                    delay(doubleTapWindowMs(tapCount))
                                     if (lastTapTime == tapSequenceTime) {
-                                        pendingDoubleTapSeekJob?.join()
-                                        pendingDoubleTapSeekJob = null
                                         doubleTapTargetPositionMs = null
                                         tapCount = 0
                                         accumulatedDoubleTapSeek = 0L
