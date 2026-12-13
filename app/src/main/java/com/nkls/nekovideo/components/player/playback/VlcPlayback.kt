@@ -101,6 +101,7 @@ internal class VlcPlayback(
     private var closedPositionMs = 0L
     private var volume = 1f
     private var audioBoostPercent = 100
+    private var lastAppliedVolume: Int? = null
     private var playbackSpeed = 1f
     private var trackSelectionParameters: TrackSelectionParameters? = null
     private var externalSubtitles = false
@@ -318,13 +319,14 @@ internal class VlcPlayback(
         playWhenReady = value
         if (value) {
             if (opening && !waitingForVideoOutput) requestAudioFocus()
+            updateVolume()
             if (started && !suppressed && !waitingForVideoOutput) player.play()
         } else {
             if (started && !keepNativePlayingForScrub) player.pause()
             abandonAudioFocus()
             suppressed = false
+            updateVolume()
         }
-        updateVolume()
     }
 
     fun seekTo(position: Long) {
@@ -423,7 +425,9 @@ internal class VlcPlayback(
 
     fun setPlaybackSpeed(value: Float) {
         playbackSpeed = value
-        if (started) player.rate = value
+        if (started && kotlin.math.abs(player.rate - value) > 0.001f) {
+            player.rate = value
+        }
     }
 
     fun setTrackSelection(parameters: TrackSelectionParameters) {
@@ -501,12 +505,17 @@ internal class VlcPlayback(
         if (closed) return
         when (event.type) {
             MediaPlayer.Event.Playing -> {
+                val wasStarted = started
                 started = true
-                tracksDirty = true
                 playbackState = Player.STATE_READY
                 applyPendingSeek()
-                player.rate = playbackSpeed
-                trackSelectionParameters?.let(::setTrackSelection)
+                if (!wasStarted) {
+                    tracksDirty = true
+                    trackSelectionParameters?.let(::setTrackSelection)
+                }
+                if (kotlin.math.abs(player.rate - playbackSpeed) > 0.001f) {
+                    player.rate = playbackSpeed
+                }
                 if ((!playWhenReady && !keepNativePlayingForScrub) || suppressed || waitingForVideoOutput) player.pause()
                 updateVolume()
             }
@@ -589,12 +598,14 @@ internal class VlcPlayback(
 
     private fun updateVolume() {
         val target = if (!scrubCoalescer.isScrubbing && !scrubCoalescer.pendingPauseAfterScrub &&
-            playWhenReady && !suppressed && started && !waitingForVideoOutput
+            !suppressed && started && !waitingForVideoOutput
         ) {
             (volume * audioBoostPercent).roundToInt().coerceIn(0, 200)
         } else {
             0
         }
+        if (target == lastAppliedVolume) return
+        lastAppliedVolume = target
         player.setVolume(target)
     }
 
@@ -614,16 +625,19 @@ internal class VlcPlayback(
         if (closed) return
         when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> {
+                if (!suppressed) return
                 suppressed = false
+                updateVolume()
                 if (playWhenReady && !waitingForVideoOutput) player.play()
             }
             AudioManager.AUDIOFOCUS_LOSS -> setPlayWhenReady(false)
             else -> {
+                if (suppressed) return
                 suppressed = true
                 player.pause()
+                updateVolume()
             }
         }
-        updateVolume()
         onChanged()
     }
 
