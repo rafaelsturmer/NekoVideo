@@ -46,6 +46,7 @@ import java.io.IOException
 import kotlin.math.roundToInt
 
 private const val SCRUB_POLL_INTERVAL_MS = 16L
+private const val COLD_RESUME_THRESHOLD_MS = 2_000L
 
 @OptIn(UnstableApi::class)
 internal class VlcPlayback(
@@ -102,6 +103,7 @@ internal class VlcPlayback(
     private var volume = 1f
     private var audioBoostPercent = 100
     private var lastAppliedVolume: Int? = null
+    private var pausedAtMs: Long? = null
     private var playbackSpeed = 1f
     private var trackSelectionParameters: TrackSelectionParameters? = null
     private var externalSubtitles = false
@@ -319,10 +321,13 @@ internal class VlcPlayback(
         playWhenReady = value
         if (value) {
             if (opening && !waitingForVideoOutput) requestAudioFocus()
-            updateVolume()
-            if (started && !suppressed && !waitingForVideoOutput) player.play()
+            if (started && !suppressed && !waitingForVideoOutput) {
+                resumeNativePlayback()
+            } else {
+                updateVolume()
+            }
         } else {
-            if (started && !keepNativePlayingForScrub) player.pause()
+            if (started && !keepNativePlayingForScrub) pauseNativePlayback()
             abandonAudioFocus()
             suppressed = false
             updateVolume()
@@ -380,9 +385,9 @@ internal class VlcPlayback(
         }
 
         if (pauseNow && started) {
-            player.pause()
+            pauseNativePlayback()
         } else if (!shouldPauseWhenDone && started && !player.isPlaying) {
-            player.play()
+            resumeNativePlayback()
         }
         updateVolume()
     }
@@ -407,7 +412,7 @@ internal class VlcPlayback(
 
         if (pauseNow) {
             if (started && (!playWhenReady || suppressed || waitingForVideoOutput)) {
-                player.pause()
+                pauseNativePlayback()
             }
             updateVolume()
         }
@@ -516,7 +521,9 @@ internal class VlcPlayback(
                 if (kotlin.math.abs(player.rate - playbackSpeed) > 0.001f) {
                     player.rate = playbackSpeed
                 }
-                if ((!playWhenReady && !keepNativePlayingForScrub) || suppressed || waitingForVideoOutput) player.pause()
+                if ((!playWhenReady && !keepNativePlayingForScrub) || suppressed || waitingForVideoOutput) {
+                    pauseNativePlayback()
+                }
                 updateVolume()
             }
             MediaPlayer.Event.Buffering -> {
@@ -621,20 +628,45 @@ internal class VlcPlayback(
         hasAudioFocus = false
     }
 
+    private fun pauseNativePlayback() {
+        player.pause()
+        if (pausedAtMs == null) {
+            pausedAtMs = SystemClock.uptimeMillis()
+        }
+    }
+
+    private fun resumeNativePlayback() {
+        val pausedSince = pausedAtMs
+        pausedAtMs = null
+        if (pausedSince != null && SystemClock.uptimeMillis() - pausedSince >= COLD_RESUME_THRESHOLD_MS) {
+            val audioTrackId = player.audioTrack
+            if (audioTrackId != -1) {
+                player.setAudioTrack(-1)
+                player.setAudioTrack(audioTrackId)
+                lastAppliedVolume = null
+            }
+        }
+        updateVolume()
+        player.play()
+    }
+
     private fun onAudioFocusChanged(change: Int) {
         if (closed) return
         when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 if (!suppressed) return
                 suppressed = false
-                updateVolume()
-                if (playWhenReady && !waitingForVideoOutput) player.play()
+                if (started && playWhenReady && !waitingForVideoOutput) {
+                    resumeNativePlayback()
+                } else {
+                    updateVolume()
+                }
             }
             AudioManager.AUDIOFOCUS_LOSS -> setPlayWhenReady(false)
             else -> {
                 if (suppressed) return
                 suppressed = true
-                player.pause()
+                if (started) pauseNativePlayback()
                 updateVolume()
             }
         }
