@@ -34,7 +34,7 @@ import com.nkls.nekovideo.components.helpers.PlaylistPlaybackOrder
 import com.nkls.nekovideo.components.player.PlaybackModeSettings
 import com.nkls.nekovideo.components.player.RepeatMode
 import com.nkls.nekovideo.components.player.playback.ExternalSubtitleFormat
-import com.nkls.nekovideo.components.player.playback.VlcPlayer
+import com.nkls.nekovideo.components.player.playback.MpvPlayer
 import com.nkls.nekovideo.components.helpers.VideoProgressStore
 import com.nkls.nekovideo.components.helpers.PlaylistNavigator
 import com.nkls.nekovideo.components.helpers.ContinueWatchingStore
@@ -227,7 +227,7 @@ class MediaPlaybackService : MediaSessionService() {
     private val playbackProgressGuard = PlaybackProgressGuard()
 
     private fun createConfiguredPlayer(): Player {
-        return VlcPlayer(this, HybridDataSourceFactory(this)).apply {
+        return MpvPlayer(this, HybridDataSourceFactory(this)).apply {
             addListener(playerListener)
         }
     }
@@ -327,7 +327,7 @@ class MediaPlaybackService : MediaSessionService() {
         ): ListenableFuture<SessionResult> {
             when (customCommand.customAction) {
                 COMMAND_SET_VIDEO_SURFACE_SIZE -> {
-                    val output = player as? VlcPlayer
+                    val output = player as? MpvPlayer
                     val width = args.getInt(EXTRA_SURFACE_WIDTH)
                     val height = args.getInt(EXTRA_SURFACE_HEIGHT)
                     if (controller.uid != applicationInfo.uid || output == null || width <= 0 || height <= 0) {
@@ -337,24 +337,24 @@ class MediaPlaybackService : MediaSessionService() {
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 COMMAND_SET_AUDIO_BOOST -> {
-                    val vlcPlayer = player as? VlcPlayer
-                    if (controller.uid != applicationInfo.uid || vlcPlayer == null) {
+                    val mpvPlayer = player as? MpvPlayer
+                    if (controller.uid != applicationInfo.uid || mpvPlayer == null) {
                         return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
                     }
                     val boostPercent = args.getInt(EXTRA_AUDIO_BOOST_PERCENT, 100).coerceIn(100, 200)
-                    vlcPlayer.setAudioBoostPercent(boostPercent)
+                    mpvPlayer.setAudioBoostPercent(boostPercent)
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 COMMAND_SET_SCRUBBING -> {
-                    val vlcPlayer = player as? VlcPlayer
-                    if (controller.uid != applicationInfo.uid || vlcPlayer == null) {
+                    val mpvPlayer = player as? MpvPlayer
+                    if (controller.uid != applicationInfo.uid || mpvPlayer == null) {
                         return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
                     }
                     val active = args.getBoolean(EXTRA_SCRUBBING_ACTIVE, false)
-                    vlcPlayer.setScrubbing(active)
-                    val currentUri = vlcPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
-                    val activelyPlaying = vlcPlayer.isPlaying ||
-                        (vlcPlayer.playWhenReady && playbackProgressGuard.hasPlayedCurrentItem)
+                    mpvPlayer.setScrubbing(active)
+                    val currentUri = mpvPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
+                    val activelyPlaying = mpvPlayer.isPlaying ||
+                        (mpvPlayer.playWhenReady && playbackProgressGuard.hasPlayedCurrentItem)
                     playbackProgressGuard.onScrubStateChanged(
                         uri = currentUri,
                         scrubbing = active,

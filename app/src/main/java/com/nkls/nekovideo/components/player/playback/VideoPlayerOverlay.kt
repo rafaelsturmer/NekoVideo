@@ -44,8 +44,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,6 +72,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,8 +89,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -203,7 +206,6 @@ fun VideoPlayerOverlay(
     val volumeBoostEnabled = SettingsManager.isVolumeBoostEnabled(context)
     val centerDoubleTapPlayPauseEnabled = SettingsManager.isCenterDoubleTapPlayPauseEnabled(context)
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
-    var isFullscreen by remember { mutableStateOf(false) }
     var overlayActuallyVisible by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showVideoTagsDialog by remember { mutableStateOf(false) }
@@ -1386,20 +1388,6 @@ fun VideoPlayerOverlay(
         }
     }
 
-    LaunchedEffect(controlsVisible) {
-        if (controlsVisible) {
-            uiTimer = 4 // Inicia com 4 segundos
-        } else if (isVisible) {
-            // Re-hide system bars whenever controls are dismissed
-            val window = activity?.window ?: return@LaunchedEffect
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            WindowCompat.getInsetsController(window, window.decorView).apply {
-                hide(WindowInsetsCompat.Type.systemBars())
-                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-        }
-    }
-
     // Esconder indicador de seek após tempo
     LaunchedEffect(seekIndicator) {
         if (seekIndicator != null) {
@@ -1789,29 +1777,42 @@ fun VideoPlayerOverlay(
         }
     }
 
-    // Controle de modo imersivo (mesmo código)
-    DisposableEffect(isVisible) {
-        if (isVisible) {
-            val localActivity = activity ?: return@DisposableEffect onDispose {}
-            val window = localActivity.window
-            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+    val showPlayerControls = isVisible && !isInPiPMode && !isControlsLocked && hasLoadedVideo &&
+        (controlsVisible || isSeekingActive || isCasting) &&
+        (!showBlockingBufferingUi || isSeekingActive || isCasting)
+    val showSystemBars by rememberUpdatedState(showPlayerControls)
 
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            insetsController.apply {
-                hide(WindowInsetsCompat.Type.systemBars())
-                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-            isFullscreen = true
+    DisposableEffect(activity, isVisible) {
+        if (activity == null || !isVisible) return@DisposableEffect onDispose {}
 
-            onDispose {
-                WindowCompat.setDecorFitsSystemWindows(window, true)
-                insetsController.show(WindowInsetsCompat.Type.systemBars())
-                // Restaurar orientação padrão ao voltar para o FolderScreen
-                localActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                isFullscreen = false
+        val window = activity.window
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        val previousBehavior = controller.systemBarsBehavior
+        val lightStatusBar = controller.isAppearanceLightStatusBars
+        val lightNavigationBar = controller.isAppearanceLightNavigationBars
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+
+        onDispose {
+            controller.systemBarsBehavior = previousBehavior
+            controller.isAppearanceLightStatusBars = lightStatusBar
+            controller.isAppearanceLightNavigationBars = lightNavigationBar
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    LaunchedEffect(activity, lifecycleOwner, isVisible, isInPiPMode) {
+        if (!isVisible || isInPiPMode) return@LaunchedEffect
+        val window = activity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        val systemBars = WindowInsetsCompat.Type.systemBars()
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snapshotFlow { showSystemBars }.collect { visible ->
+                if (visible) controller.show(systemBars) else controller.hide(systemBars)
             }
-        } else {
-            onDispose { }
         }
     }
 
@@ -1832,52 +1833,6 @@ fun VideoPlayerOverlay(
         onDispose {
             playerView.keepScreenOn = false
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
-
-    // Reaplicar flags quando o app volta do background
-    DisposableEffect(lifecycleOwner, isVisible, shouldKeepScreenOn, isInPiPMode) {
-        Log.d("BackDebug", "🎬 VideoPlayerOverlay - DisposableEffect montado, isVisible: $isVisible")
-
-        val observer = LifecycleEventObserver { _, event ->
-            Log.d("BackDebug", "🎬 VideoPlayerOverlay - Lifecycle event: $event, isVisible: $isVisible")
-
-            if (event == Lifecycle.Event.ON_START && isVisible && isInPiPMode) {
-                playerView.keepScreenOn = shouldKeepScreenOn
-                val window = activity?.window
-                if (window != null) {
-                    if (shouldKeepScreenOn) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    }
-                }
-            } else if (event == Lifecycle.Event.ON_RESUME && isVisible) {
-                Log.d("BackDebug", "🎬 VideoPlayerOverlay - ON_RESUME com overlay visível, reaplicando flags")
-                val window = activity?.window ?: return@LifecycleEventObserver
-                val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-
-                // Reaplicar modo imersivo
-                WindowCompat.setDecorFitsSystemWindows(window, false)
-                insetsController.apply {
-                    hide(WindowInsetsCompat.Type.systemBars())
-                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                }
-
-                playerView.keepScreenOn = shouldKeepScreenOn
-                if (shouldKeepScreenOn) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-            }
-        }
-
-        lifecycleOwner.lifecycle.addObserver(observer)
-
-        onDispose {
-            Log.d("BackDebug", "🎬 VideoPlayerOverlay - DisposableEffect desmontado")
-            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -2432,7 +2387,7 @@ fun VideoPlayerOverlay(
                 if (!hideControlsForPiP) {
                     // Interface customizada com ícones de volume e brilho
                     AnimatedVisibility(
-                        visible = !isControlsLocked && (controlsVisible || isSeekingActive || isCasting) && hasLoadedVideo && (!showBlockingBufferingUi || isSeekingActive || isCasting),
+                        visible = showPlayerControls,
                         enter = fadeIn(animationSpec = tween(300)),
                         exit = fadeOut(animationSpec = tween(300))
                     ) {
@@ -2675,20 +2630,23 @@ fun VideoPlayerOverlay(
                         }
                     }
 
-                    AnimatedVisibility(
-                        visible = !isControlsLocked && controlsVisible && videoZoom > 1.01f && hasLoadedVideo,
+                AnimatedVisibility(
+                    visible = showPlayerControls && videoZoom > 1.01f,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(
+                            WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+                                .only(WindowInsetsSides.Top)
+                        )
+                        .padding(top = 82.dp),
+                    enter = fadeIn(animationSpec = tween(300)),
+                    exit = fadeOut(animationSpec = tween(300))
+                ) {
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
-                            .padding(top = 82.dp),
-                        enter = fadeIn(animationSpec = tween(300)),
-                        exit = fadeOut(animationSpec = tween(300))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .background(Color.Black.copy(alpha = 0.58f), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center
+                            .background(Color.Black.copy(alpha = 0.58f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "${(videoZoom * 100).roundToInt()}%",
@@ -2703,7 +2661,10 @@ fun VideoPlayerOverlay(
                         visible = isControlsLocked && lockedUnlockPromptVisible,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
+                            .windowInsetsPadding(
+                                WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+                                    .only(WindowInsetsSides.Top)
+                            )
                             .padding(top = 20.dp),
                         enter = fadeIn(animationSpec = tween(180)),
                         exit = fadeOut(animationSpec = tween(180))
